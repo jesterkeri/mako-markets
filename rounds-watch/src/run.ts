@@ -24,7 +24,7 @@ import { REFUND_REASON, STATUS, WATCH_ABI } from './abi';
 import { send, type HttpResult, type Net } from './net';
 import { aggregate, decodeAggregate } from './multicall';
 import { rpcBatch, type RpcBatch, type RpcCall } from './rpc';
-import { balanceLine, BALANCE_REPEAT_MS, iso, readExtras, slotLine, slotsToJudge, STARTS_KEEP_S, type ExtraRead, type WalletCfg } from './extras';
+import { balanceLine, BALANCE_REPEAT_MS, iso, noteHouses, readExtras, slotLine, slotsToJudge, STARTS_KEEP_S, type ExtraRead, type WalletCfg } from './extras';
 import type { AlertKind, Evidence, Meta, PendingNoPrice } from './state';
 
 /// N21: a round unsettled this long after close is flagged.
@@ -130,6 +130,7 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     slotAlerted: { ...(m.slotAlerted ?? {}) },
     slotSince: m.slotSince ?? null,
     starts: [...(m.starts ?? [])],
+    houseSeen: [...(m.houseSeen ?? [])],
     lastStatus: m.lastStatus ?? null,
     lastRunAt: m.lastRunAt ?? null,
   };
@@ -142,6 +143,12 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     // truncated message. URLs, the Telegram token shape, long hex and anything key-like are removed first.
     console.error(JSON.stringify({ watch: 'run-threw', error: describeError(e) }));
     outcome = { status: 'rpc-error', lines: [], conditions: [] };
+    // An answer that did not decode is still a failed round read: a low wallet is said all the same (adversary pass 2).
+    try {
+      outcome = await walletsOnFail(cfg, deps, meta, Math.floor(now / 1000), outcome);
+    } catch (e2) {
+      console.error(JSON.stringify({ watch: 'wallets-threw', error: describeError(e2) }));
+    }
   }
 
   meta.lastStatus = outcome.status;
@@ -255,6 +262,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   // Wallet balances and the house state: ONE more request. A failed read is carried as null and never read as zero or
   // as "fine": it neither alerts nor clears (below), and the run is not reported ok.
   const extra = await readExtras(deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
+  noteHouses(meta.houseSeen, extra, nowS);
   const wallets = walletDue(cfg, meta, extra, nowMs);
   let extrasUnread = wallets.unread;
   const extraDue: { line: string; said: () => void }[] = wallets.due;
@@ -267,7 +275,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
     const known = new Set(meta.starts);
     for (const s of slotsToJudge(nowS, cfg.intervalS, meta.slotSince)) {
       if (known.has(s) || meta.slotAlerted[String(s)] !== undefined) continue;
-      extraDue.push({ line: slotLine(s, cfg.intervalS, cfg.houses, extra, (id) => rounds.find((r) => r.id === id)?.startTime), said: () => (meta.slotAlerted[String(s)] = nowMs) });
+      extraDue.push({ line: slotLine(s, cfg.intervalS, cfg.houses, extra, (id) => rounds.find((r) => r.id === id)?.startTime, meta.houseSeen), said: () => (meta.slotAlerted[String(s)] = nowMs) });
     }
   }
   for (const k of Object.keys(meta.slotAlerted)) if (Number(k) < nowS - STARTS_KEEP_S) delete meta.slotAlerted[k];
@@ -459,7 +467,9 @@ function walletDue(cfg: WatchConfig, meta: Meta, extra: ExtraRead | null, nowMs:
 /// round reads fail is the 2026-11-17 outage (adversary on 43ffe84). The run stays rpc-error (no ping), so missing pings
 /// still page through Healthchecks; slots are not judged, since the rounds are unread.
 async function walletsOnFail(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: number, failed: WatchOutcome): Promise<WatchOutcome> {
-  const { due } = walletDue(cfg, meta, await readExtras(deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses), nowS * 1000);
+  const extra = await readExtras(deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
+  noteHouses(meta.houseSeen, extra, nowS);
+  const { due } = walletDue(cfg, meta, extra, nowS * 1000);
   if (due.length > 0 && (await deps.telegram(['Mako rounds watch', ...due.map((e) => e.line)].join('\n\n')))) for (const e of due) e.said();
   return failed;
 }

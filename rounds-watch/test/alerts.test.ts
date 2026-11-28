@@ -332,3 +332,42 @@ describe('explainSkip: an active-round cap that could not be read', () => {
     }
   });
 });
+
+describe('explainSkip: a house free now, judged at the scheduler last chance to book the slot', () => {
+  const S = 248_547 * INTERVAL; // house 2's slot
+  const x = { balances: [], houseActive: [0n, 0n] as [bigint, bigint], activeCount: 1n, maxActive: 10n };
+  it('busy at or after the last chance: MATCHES (it finished too late)', async () => {
+    const { explainSkip, lastChance } = await import('../src/extras');
+    const said = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x, undefined, [undefined, { busyAt: lastChance(S), freeSince: lastChance(S) + 300 }]);
+    expect(lastChance(S)).toBe(S - 900);
+    expect(said).toContain('MATCHES');
+    expect(said).toContain('finished too late');
+  });
+  it('busy shortly before the last chance and first seen free after it: cannot say', async () => {
+    const { explainSkip, lastChance } = await import('../src/extras');
+    const said = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x, undefined, [undefined, { busyAt: lastChance(S) - 300, freeSince: lastChance(S) + 60 }]);
+    expect(said).toContain('cannot say');
+    expect(said).not.toMatch(/MATCHES|does NOT match/);
+  });
+  it('seen free by the last chance: does NOT match', async () => {
+    const { explainSkip, lastChance } = await import('../src/extras');
+    const said = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x, undefined, [undefined, { busyAt: lastChance(S) - 3600, freeSince: lastChance(S) }]);
+    expect(said).toContain('does NOT match');
+  });
+  it('never seen: cannot say', async () => {
+    const { explainSkip } = await import('../src/extras');
+    expect(explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x, undefined, [])).toContain('cannot say');
+  });
+  it('noteHouses: busy clears freeSince; the first free sighting is kept; an unread house changes nothing', async () => {
+    const { noteHouses } = await import('../src/extras');
+    const seen: { busyAt: number | null; freeSince: number | null }[] = [];
+    const at = (a: bigint | null, b: bigint | null) => ({ balances: [], houseActive: [a, b] as [bigint | null, bigint | null], activeCount: 0n, maxActive: 10n });
+    noteHouses(seen, at(0n, 3n), 100);
+    expect(seen).toEqual([{ busyAt: null, freeSince: 100 }, { busyAt: 100, freeSince: null }]);
+    noteHouses(seen, at(0n, 0n), 200);
+    noteHouses(seen, at(null, 0n), 300);
+    expect(seen).toEqual([{ busyAt: null, freeSince: 100 }, { busyAt: 100, freeSince: 200 }]);
+    noteHouses(seen, at(4n, 0n), 400);
+    expect(seen[0]).toEqual({ busyAt: 400, freeSince: null });
+  });
+});

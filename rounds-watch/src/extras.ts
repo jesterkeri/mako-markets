@@ -11,7 +11,7 @@
 // unfinished round, or the active-round cap is reached) explain it, from the chain's state as of the alert.
 
 import { decodeFunctionResult, encodeFunctionData, parseAbi, type Hex } from 'viem';
-import { houseOf, MIN_LEAD_S } from '../../rounds-scheduler/src/plan';
+import { houseOf, LEAD_MARGIN_S, MIN_LEAD_S } from '../../rounds-scheduler/src/plan';
 import { aggregate, decodeAggregate, MULTICALL3 } from './multicall';
 import { rpcBatch, type RpcCall } from './rpc';
 import type { Net } from './net';
@@ -88,6 +88,31 @@ export async function readExtras(
   };
 }
 
+/// What earlier runs saw of a house: the last time it held an unfinished round, and the first time it was seen free
+/// since then (null when it has not been).
+export interface HouseSeen {
+  busyAt: number | null;
+  freeSince: number | null;
+}
+
+/// The scheduler's cron period (rounds-scheduler/wrangler.toml `*/5`).
+export const SCHEDULER_PERIOD_S = 300;
+/// The scheduler's last tick that can still book `slot`: it books only slots at least MIN_LEAD_S + LEAD_MARGIN_S ahead
+/// (plan.ts upcomingSlots / too-soon), and it ticks on whole multiples of its period.
+export const lastChance = (slot: number) => Math.floor((slot - MIN_LEAD_S - LEAD_MARGIN_S) / SCHEDULER_PERIOD_S) * SCHEDULER_PERIOD_S;
+
+/// Records this run's view of each house. Only the scheduler books a house round, and only for a slot still ahead, so a
+/// house seen free stays free until it is booked.
+export function noteHouses(seen: HouseSeen[], x: ExtraRead | null, nowS: number): void {
+  for (const h of [0, 1] as const) {
+    const a = x?.houseActive[h] ?? null;
+    if (a === null) continue;
+    seen[h] ??= { busyAt: null, freeSince: null };
+    if (a !== 0n) seen[h] = { busyAt: nowS, freeSince: null };
+    else seen[h].freeSince ??= nowS;
+  }
+}
+
 export const iso = (s: number) => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
@@ -128,6 +153,7 @@ export function explainSkip(
   houses: readonly [Hex, Hex],
   x: ExtraRead | null,
   startOf: (id: number) => number | undefined = () => undefined,
+  seen: readonly (HouseSeen | undefined)[] = [],
 ): string {
   const h = houseOf(slot, intervalS);
   const active = x?.houseActive[h] ?? null;
@@ -140,6 +166,14 @@ export function explainSkip(
     if (start < slot)
       return `This MATCHES the scheduler's by-design house-busy skip: house ${h + 1} ${short(houses[h])} holds unfinished round ${active} (started ${iso(start)}), and the scheduler books nothing for a house with an unfinished round. Find out why that round is not finished (the keeper first).`;
   }
+  // Free (or only holding a later round) now: what matters is whether it was busy at the scheduler's last chance to book
+  // this slot (adversary pass 2 on e80f3b0: a house freed after that chance is a by-design too-soon skip).
+  const last = lastChance(slot);
+  const s = seen[h];
+  if (active === 0n && s?.busyAt != null && s.busyAt >= last)
+    return `This MATCHES the scheduler's by-design house-busy skip: house ${h + 1} ${short(houses[h])} still held an unfinished round at ${iso(s.busyAt)}, after the scheduler's last chance to book this slot (${iso(last)}); it finished too late. Find out why that round finished late (the keeper first).`;
+  if (active === 0n && !(s?.freeSince != null && s.freeSince <= last))
+    return `House ${h + 1} ${short(houses[h])} is free now, but this watch did not see it free by the scheduler's last chance to book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design house-busy skip explains it.`;
   if (x.activeCount === null || x.maxActive === null)
     return `The active-round cap could not be read, so this watch cannot say whether the scheduler's by-design skip rules explain it.`;
   if (x.activeCount >= x.maxActive)
@@ -154,10 +188,11 @@ export function slotLine(
   houses: readonly [Hex, Hex],
   x: ExtraRead | null,
   startOf?: (id: number) => number | undefined,
+  seen?: readonly (HouseSeen | undefined)[],
 ): string {
   const h = houseOf(slot, intervalS);
   return (
     `Rounds slot ${iso(slot)} has NO round: its booking deadline (${iso(slot - MIN_LEAD_S)}, ${MIN_LEAD_S / 60} min before the start) passed and no round starts then. ` +
-    `It belonged to house ${h + 1}. ${explainSkip(slot, intervalS, houses, x, startOf)}`
+    `It belonged to house ${h + 1}. ${explainSkip(slot, intervalS, houses, x, startOf, seen)}`
   );
 }

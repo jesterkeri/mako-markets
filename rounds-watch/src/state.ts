@@ -53,6 +53,8 @@ export interface Meta {
   slotSince: number | null;
   /// Start times of rounds already read, the last 2 days: a finished round still covers its slot.
   starts: number[];
+  /// Per house (index 0, 1): the last run that saw it hold an unfinished round, and the first run since that saw it free.
+  houseSeen: { busyAt: number | null; freeSince: number | null }[];
   lastStatus: string | null;
   lastRunAt: number | null;
 }
@@ -69,6 +71,7 @@ export const INITIAL_META: Meta = {
   slotAlerted: {},
   slotSince: null,
   starts: [],
+  houseSeen: [],
   lastStatus: null,
   lastRunAt: null,
 };
