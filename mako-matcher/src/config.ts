@@ -8,6 +8,10 @@ export const MAX_PRICE = 99;
 export const LOT = 10_000n;
 /// Plan 6.2 step 1: an order rests only at 10 shares or more (10 x 10^6 base units).
 export const MIN_RESTING_SIZE = 10_000_000n;
+/// An order with this little time left (s) is in no proposal and no settlement: between the settler's simulation and
+/// the transaction's block it could expire, and an Expired revert is the operator's cost, counted against nobody
+/// (plan 6.2: expiry is visible to the matcher; adversary R31). Small against the 60 s of a "Buy now" order.
+export const EXPIRY_MARGIN_S = 10;
 /// Plan 4.3: expiration is at most 7 days ahead; the app never signs 0 and intake refuses it.
 export const MAX_EXPIRY_AHEAD_S = 7 * 24 * 3600;
 /// Plan 4.2 / 4.4: the contract's MAX_SIG_LEN. Intake refuses anything longer (copy C5) and anything empty.

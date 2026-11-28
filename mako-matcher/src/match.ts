@@ -12,7 +12,7 @@
 //     an operator book rule). A remainder already under 10 shares can only fill whole.
 import type { Hex } from 'viem';
 import type { BookOrder } from './book';
-import { LOT, MAX_MAKERS, MIN_RESTING_SIZE } from './config';
+import { EXPIRY_MARGIN_S, LOT, MAX_MAKERS, MIN_RESTING_SIZE } from './config';
 
 export type MatchKind = 'direct' | 'mint' | 'merge';
 
@@ -53,7 +53,7 @@ function usable(o: BookOrder, taker: BookOrder, opts: MatchOpts): boolean {
     o.seq < taker.seq &&
     o.marketId === taker.marketId &&
     o.remaining > 0n &&
-    o.expiration > BigInt(opts.nowSeconds) &&
+    o.expiration > BigInt(opts.nowSeconds + EXPIRY_MARGIN_S) &&
     o.maker !== taker.maker &&
     !opts.blocked(o.maker)
   );
@@ -359,7 +359,7 @@ function setProposal(taker: BookOrder, makers: BookOrder[]): Proposal | null {
 /// a tie goes to the direct match. Price priority holds at every level: a direct proposal takes only the levels at
 /// least as good as the set price, and what is left of the taker is proposed again in the next pass.
 export function propose(taker: BookOrder, book: BookOrder[], opts: MatchOpts): Proposal | null {
-  if (taker.remaining <= 0n || taker.expiration <= BigInt(opts.nowSeconds) || opts.blocked(taker.maker)) return null;
+  if (taker.remaining <= 0n || taker.expiration <= BigInt(opts.nowSeconds + EXPIRY_MARGIN_S) || opts.blocked(taker.maker)) return null;
   const s = proposeSet(taker, book, opts);
   return proposeDirect(taker, book, opts, s?.takerPrice) ?? s;
 }

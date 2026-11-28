@@ -27,7 +27,7 @@ import {
   type ChainCtx,
   type Receipt,
 } from './chain';
-import { DAY_EDGE_SLACK_MS, MIN_RESTING_SIZE } from './config';
+import { DAY_EDGE_SLACK_MS, EXPIRY_MARGIN_S, MIN_RESTING_SIZE } from './config';
 import { decodeMatch, encodeMatch, parseProposal, toTuple, type Rec, type WireProposal } from './encode';
 import { orderHash, recoverStrict } from './order';
 import type { Outcome } from './outcome';
@@ -302,8 +302,14 @@ export class Settler {
   /// Nothing is sent and nothing is counted: the match goes back to the book. The hold itself drops nothing; parties
   /// already dropped for their own reason while the match was rebuilt (refused, unsupported wallet) are reported, so
   /// the next proposal is built without them and no order the market marked is left unreported.
+  /// Alerted once per hold episode (and again each UTC day it lasts): a send ends every episode, so the same hold later
+  /// the same day alerts again (plan 6.3 wallet short "holds every market and alerts"; adversary R31).
   private hold(p: WireProposal, reason: string, detail: string, dropped: { hash: Hex; reason: string }[] = []) {
-    this.alertOnce(reason, detail);
+    const key = `held:${reason}`;
+    if (this.meta(key) !== this.today()) {
+      this.setMeta(key, this.today());
+      this.d.alert(reason, detail);
+    }
     this.finish(p, dropped.length ? { dropped } : {});
   }
 
@@ -338,6 +344,15 @@ export class Settler {
         dropped.push({ hash: refusedParty.hash, reason: 'refused' });
         const next = without(p, refusedParty.hash);
         if (!next) return this.finish(p0, { dropped, refusedMakers: [refusedParty.order.maker] });
+        p = next;
+        continue;
+      }
+      // An order about to expire could expire before the transaction's block (adversary R31): dropped, not counted.
+      const expiring = allRecs(p).find((r) => BigInt(r.order.expiration) <= BigInt(Math.floor(d.now() / 1000) + EXPIRY_MARGIN_S));
+      if (expiring) {
+        dropped.push({ hash: expiring.hash, reason: 'expired' });
+        const next = without(p, expiring.hash);
+        if (!next) return this.finish(p0, { dropped });
         p = next;
         continue;
       }
@@ -441,6 +456,7 @@ export class Settler {
     if (dropped.length) this.setMeta('carry_dropped', JSON.stringify(dropped));
     else this.d.sql.exec(`DELETE FROM meta WHERE k = 'carry_dropped'`);
     this.alert70(day.sends + 1, day.reserved + reserve, day.cap);
+    this.d.sql.exec(`DELETE FROM meta WHERE k LIKE 'held:%'`); // every hold episode is over: this one is sent
 
     try {
       this.spent++; // the broadcast goes through the deps' own fetch, not the counted chain
@@ -628,7 +644,9 @@ export class Settler {
       case 'Expired':
       case 'Overfill':
       case 'PartyRefused':
+        // plan 6.2: drops that order and alerts (a matcher error; adversary R31)
         drop(hash, name.toLowerCase());
+        this.d.alert('match_order_dropped', `${name} ${hash ?? '(no hash)'}: a matcher error; the order is dropped`);
         return done();
       case 'SelfMatch':
       case 'PriceNotCrossed':

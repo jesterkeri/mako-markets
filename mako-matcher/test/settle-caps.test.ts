@@ -33,18 +33,20 @@ describe('the daily count cap K (plan 6.3)', () => {
     await withSettler(async (sql, r, mk) => {
       r.over.K = 1n;
       const s = mk(sql);
-      r.w.nowMs = Date.UTC(2033, 5, 1, 23, 59, 59, 0);
+      // the midnight before the vectors' orders expire (2,000,000,000 = 2033-05-18 03:33:20 UTC): a settler that refuses
+      // expiring orders (adversary R31) would refuse them at the old 2033-06-01 date, and no midnight rule was tested
+      r.w.nowMs = Date.UTC(2033, 4, 17, 23, 59, 59, 0);
       await drive(s, DIRECT());
       expect(r.w.sent).toHaveLength(1);
-      r.w.nowMs = Date.UTC(2033, 5, 1, 23, 59, 59, 900);
+      r.w.nowMs = Date.UTC(2033, 4, 17, 23, 59, 59, 900);
       await drive(s, DIRECT());
       expect(r.w.sent).toHaveLength(1);
-      r.w.nowMs = Date.UTC(2033, 5, 2, 0, 0, 0, 0);
+      r.w.nowMs = Date.UTC(2033, 4, 18, 0, 0, 0, 0);
       await drive(s, DIRECT());
       expect(r.w.sent).toHaveLength(2);
       expect(rows(sql, 'SELECT utc_day, sends FROM counters ORDER BY utc_day')).toEqual([
-        { utc_day: '2033-06-01', sends: 1 },
-        { utc_day: '2033-06-02', sends: 1 },
+        { utc_day: '2033-05-17', sends: 1 },
+        { utc_day: '2033-05-18', sends: 1 },
       ]);
     });
   });

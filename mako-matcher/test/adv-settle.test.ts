@@ -50,14 +50,16 @@ describe('adversary: a UTC day that ends mid-settlement (plan 6.3, "K ... per UT
   it('a settlement that crosses 00:00 UTC is not sent on the old day counters; the next send counts against the new day, and K = 1 holds there', async () => {
     await withSettler(async (sql, r, mk) => {
       r.over.K = 1n;
-      r.w.nowMs = Date.UTC(2033, 5, 1, 23, 59, 59, 900);
+      // the midnight before the vectors' orders expire (2,000,000,000 = 2033-05-18 03:33:20 UTC): a settler that refuses
+      // expiring orders (adversary R31) would refuse them at the old 2033-06-01 date, and no midnight rule was tested
+      r.w.nowMs = Date.UTC(2033, 4, 17, 23, 59, 59, 900);
       const inner = r.w.hooks!;
       let crossed = false;
       r.w.hooks = async (m, p) => {
         // the node is slow to answer the gas estimate: midnight passes while the settler waits
         if (m === 'eth_estimateGas' && !crossed) {
           crossed = true;
-          r.w.nowMs = Date.UTC(2033, 5, 2, 0, 0, 0, 100);
+          r.w.nowMs = Date.UTC(2033, 4, 18, 0, 0, 0, 100);
         }
         return inner(m, p);
       };
@@ -70,11 +72,11 @@ describe('adversary: a UTC day that ends mid-settlement (plan 6.3, "K ... per UT
       // proposed again on the new day: sent and counted against that day
       await drive(s, prop('directTakerBuy', ['directMakerSell']), 2);
       expect(r.w.sent).toHaveLength(1);
-      expect(rows(sql, 'SELECT utc_day FROM send_log')).toEqual([{ utc_day: '2033-06-02' }]);
+      expect(rows(sql, 'SELECT utc_day FROM send_log')).toEqual([{ utc_day: '2033-05-18' }]);
       // same UTC day, K = 1 already used by the send above
       await drive(s, prop('directTakerBuy', ['directMakerSell']), 2);
       expect(r.w.sent).toHaveLength(1);
-      expect(counters(sql).find((c) => c.utc_day === '2033-06-02')?.sends).toBe(1);
+      expect(counters(sql).find((c) => c.utc_day === '2033-05-18')?.sends).toBe(1);
     });
   });
 });
