@@ -7,7 +7,7 @@
 // nothing, hold every market, alert. A read that fails means: try again next tick. A trace that cannot be read
 // means: stop that market (sent transaction) or hold the match (simulation).
 import { keccak256, type Hex } from 'viem';
-import type { Alert } from './alerts';
+import { ALERTS_TABLE, type Alert } from './alerts';
 import {
   baseFee,
   ChainError,
@@ -56,6 +56,7 @@ export const RECEIPT_POLL_MS = 400;
 const MAX_REBUILDS = 4;
 
 export const SETTLER_SCHEMA = [
+  ALERTS_TABLE,
   `CREATE TABLE IF NOT EXISTS refused_accounts (maker TEXT NOT NULL, utc_day TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (maker, utc_day))`,
   `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`,
   // One proposal waiting for its turn, and one transaction in flight: the settler holds at most one of each.
@@ -581,7 +582,10 @@ export class Settler {
   private async onRevert(p: WireProposal, rev: RevertInfo, ctx: { sent: boolean; data: Hex; dropped: { hash: Hex; reason: string }[]; trace?: CallFrame }) {
     const dropped = [...ctx.dropped];
     const refusedMakers: Hex[] = [];
-    const hash = (rev.args[0] as Hex | undefined)?.toLowerCase() as Hex | undefined;
+    // The order hash of the named bytes32 errors; anything else (a Panic's uint256, no argument) is no hash, and the
+    // revert goes on to its row or to the unknown-revert stop (adversary R30: a Panic threw here and wedged the settler).
+    const a0 = rev.args[0];
+    const hash = typeof a0 === 'string' && /^0x[0-9a-fA-F]{64}$/.test(a0) ? (a0.toLowerCase() as Hex) : undefined;
     const drop = (h: Hex | undefined, reason: string, counted?: 'badsig' | 'other') => {
       if (!h) return;
       dropped.push({ hash: h, reason });

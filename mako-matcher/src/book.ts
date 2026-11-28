@@ -1,6 +1,7 @@
 // The book's storage: one SQLite table in the market Durable Object. An order and its signature are ONE row
 // (plan 6.2 step 4: "stored as one record and never separately"); the signature column is NOT NULL and has a
 // length check, so a row without one cannot exist.
+import { ALERTS_TABLE } from './alerts';
 import type { Hex } from 'viem';
 import { DAY_EDGE_SLACK_MS } from './config';
 import type { OrderTuple } from './abi';
@@ -41,7 +42,7 @@ export const SCHEMA = [
   // that starts later reads the fill from the chain.
   `CREATE TABLE IF NOT EXISTS order_fills (hash TEXT PRIMARY KEY, filled TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS outcomes_seen (id TEXT PRIMARY KEY)`,
-  `CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, code TEXT NOT NULL, detail TEXT NOT NULL)`,
+  ALERTS_TABLE,
 ];
 
 export function migrate(sql: SqlStorage): void {

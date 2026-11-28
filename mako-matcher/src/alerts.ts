@@ -17,3 +17,6 @@ export function makeAlert(sql: SqlStorage, now: () => number, log: (line: string
     }
   };
 }
+
+/// The alerts table, the same in the market objects and the settler (slice brief: same table and log line).
+export const ALERTS_TABLE = `CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, code TEXT NOT NULL, detail TEXT NOT NULL)`;
