@@ -304,10 +304,9 @@ describe('supported wallets (plan 4.6): C7 before any eth_call', () => {
         return s;
       },
     ],
-    [
-      'a Safe whose owner signs the plain typed-data form (v 27/28, not the Safe form)',
-      async (s) => ({ ...s, signature: await signWithKey('safeOwnerTaker', s.order) }),
-    ],
+    // A Safe whose owner signs the plain typed-data form (v 27/28) is no longer a C7 case: since the exchange carries the
+    // registered order signer (plan 4.5) that signature is the registered path's, and the exchange's check decides it
+    // (test/signer-intake.test.ts: a bad signature unless the key is registered and still an owner).
     [
       'a Safe with a contract owner (signature form v = 0, the GasGatedOwner shape)',
       async (s) => ({ ...s, signature: `0x${'00'.repeat(12)}${'ab'.repeat(20)}${'00'.repeat(31)}41${'00'}` as Hex }),

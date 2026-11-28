@@ -71,6 +71,8 @@ export class World {
   code = new Map<Hex, string>();
   storage = new Map<string, Hex>();
   safeOwner = new Map<Hex, Hex>();
+  /// The exchange's `orderSigner` registry (plan 4.5): account to its one registered key.
+  orderSigner = new Map<Hex, Hex>();
   logs: { block: bigint; topics: Hex[]; data: Hex }[] = [];
   calls: RecordedCall[] = [];
   /// The exchange functions Multicall3 ran inside an aggregate3 call.
@@ -112,6 +114,10 @@ export class World {
     const topics = encodeEventTopics({ abi: EXCHANGE_ABI, eventName: 'NonceIncremented', args: { account } }) as Hex[];
     this.logs.push({ block, topics, data: encodeAbiParameters([{ type: 'uint256' }], [nonce]) });
   }
+  logSigner(account: Hex, signer: Hex, block: bigint) {
+    const topics = encodeEventTopics({ abi: EXCHANGE_ABI, eventName: 'OrderSignerSet', args: { account, signer } }) as Hex[];
+    this.logs.push({ block, topics, data: '0x' });
+  }
   ethCallCount() {
     return this.calls.filter((c) => c.method === 'eth_call').length;
   }
@@ -138,18 +144,8 @@ function strictRecover(hash: Hex, sig: Hex): Promise<Hex | null> {
     .catch(() => null);
 }
 
-async function modelIsValid(w: World, args: readonly unknown[]): Promise<boolean> {
-  const o = args[0] as { salt: bigint; maker: Hex; marketId: bigint; option: number; isBuy: boolean; price: number; size: bigint; expiration: bigint; nonce: bigint };
-  const sig = args[1] as Hex;
-  const hash = orderHash(o, { chainId: w.chainId, exchange: EXCHANGE });
-  const bytes = (sig.length - 2) / 2;
-  if (bytes === 0 || bytes > 195) throw new Revert(errData('BadSignatureLength', [hash]));
-  const maker = lower(o.maker);
-  if ((await strictRecover(hash, sig)) === maker) return true;
-  const code = w.code.get(maker);
-  if (!code || code === '0x') return false;
-  // The Safe branch: only the real proxy with its owner, signing the eth_sign form (v 31 or 32).
-  if (code !== SAFE_PROXY_CODE) return false;
+/// The Safe's own eth_sign branch (v 31 or 32) of a one-owner Safe: true when the owner signed the Safe message.
+async function safeFormValid(w: World, maker: Hex, hash: Hex, sig: Hex, bytes: number): Promise<boolean> {
   const owner = w.safeOwner.get(maker);
   if (!owner || bytes !== 65) return false;
   const v = parseInt(sig.slice(130, 132), 16);
@@ -169,6 +165,32 @@ async function modelIsValid(w: World, args: readonly unknown[]): Promise<boolean
   } catch {
     return false;
   }
+}
+
+/// The contract's shared checker at mako-contracts 2dc34f5 (plan 4.4, 4.5): length, ECDSA recovering the maker, then
+/// (only for a signature that recovers a key) the registered signer with its owner check, final; EIP-1271 only for a
+/// signature that recovers no key.
+async function modelIsValid(w: World, args: readonly unknown[]): Promise<boolean> {
+  const o = args[0] as { salt: bigint; maker: Hex; marketId: bigint; option: number; isBuy: boolean; price: number; size: bigint; expiration: bigint; nonce: bigint };
+  const sig = args[1] as Hex;
+  const hash = orderHash(o, { chainId: w.chainId, exchange: EXCHANGE });
+  const bytes = (sig.length - 2) / 2;
+  if (bytes === 0 || bytes > 195) throw new Revert(errData('BadSignatureLength', [hash]));
+  const maker = lower(o.maker);
+  const rec = await strictRecover(hash, sig);
+  const code = w.code.get(maker);
+  const hasCode = !!code && code !== '0x';
+  if (rec !== null) {
+    if (rec === maker) return true;
+    const r = w.orderSigner.get(maker);
+    // step 1b: final. The owner check is the real proxy's isOwner on its one owner.
+    if (r && rec === r) return hasCode && code === SAFE_PROXY_CODE && w.safeOwner.get(maker) === r;
+    return false;
+  }
+  if (!hasCode) return false;
+  // The Safe branch: only the real proxy with its owner, signing the eth_sign form (v 31 or 32).
+  if (code !== SAFE_PROXY_CODE) return false;
+  return safeFormValid(w, maker, hash, sig, bytes);
 }
 
 async function exchangeCall(w: World, data: Hex): Promise<{ name: string; result: Hex }> {
@@ -237,6 +259,8 @@ async function exchangeCall(w: World, data: Hex): Promise<{ name: string; result
       return { name, result: enc(w.operators.has(lower(a[0] as string))) };
     case 'paused':
       return { name, result: enc(w.paused) };
+    case 'orderSigner':
+      return { name, result: enc(w.orderSigner.get(lower(a[0] as string)) ?? `0x${'0'.repeat(40)}`) };
     case 'isValidOrderSignature':
       return { name, result: enc(await modelIsValid(w, a)) };
     default:

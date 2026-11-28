@@ -11,7 +11,7 @@ export const V = vectors as unknown as {
   safes: Record<string, { address: Hex; owner: string; ownerAddress: Hex; singleton: Hex; fallbackHandler: Hex }>;
   domains: Record<string, { chainId: number; verifyingContract: Hex; separator: Hex }>;
   orders: Record<string, { party: string; kind: 'eoa' | 'safe'; fields: Record<string, unknown> }>;
-  signed: Record<string, Record<string, { orderHash: Hex; eoaSignature?: Hex; safeSignature?: Hex; safeMsgHash?: Hex }>>;
+  signed: Record<string, Record<string, { orderHash: Hex; eoaSignature?: Hex; safeSignature?: Hex; registeredSignature?: Hex; safeMsgHash?: Hex }>>;
   types: Record<string, { type: string; hash: Hex }>;
   calls: { id: string; takerSig: Hex; makerSigs: Hex[]; calldata: Hex; taker: string; makers: string[]; fills: string[]; takerFill: string; expect: { result: string } }[];
 };
@@ -72,3 +72,14 @@ export async function signWithKey(keyName: string, o: OrderTuple, exchange: Hex 
     message: o,
   });
 }
+
+/// A registered-signer vector order (T2b, regRevoked, regSwapped) with the signature its owner key made over the order
+/// hash itself: 65 bytes, `v` 27 or 28, recovering the owner key and not the Safe (plan 4.5).
+export function regVec(name: string, domain = 'testnet'): VecOrder {
+  const o = V.orders[name];
+  const s = V.signed[domain][name];
+  return { name, order: toTuple(o.fields), signature: s.registeredSignature as Hex, hash: s.orderHash };
+}
+
+/// The owner key a registered-signer vector Safe registers (or registered).
+export const regOwner = (safe: string): Hex => V.safes[safe].ownerAddress.toLowerCase() as Hex;
