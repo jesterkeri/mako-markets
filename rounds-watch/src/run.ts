@@ -81,6 +81,9 @@ export interface WatchOutcome {
   lines: string[];
   /// The wallet and slot alert lines this run tried to deliver, ahead of the round lines (secret-free).
   extraLines?: string[];
+  /// Only from a failed round read (walletsOnFail): the low-wallet lines Telegram refused, which go to /fail. Never
+  /// lines Telegram delivered (adversary pass 7: extraLines holds every line tried, delivered or not).
+  refusedOnFail?: string[];
   /// The alert lines for this run's Healthchecks failure body: a page that rotates across runs.
   hcPage?: string[];
   /// The saved cursor (a round id) this page started from, and the round id the next page would start at. The
@@ -165,8 +168,8 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
   // worth an email.
   // The one exception: low-wallet lines Telegram refused during a failed round read (owner 2026-11-28: a failed
   // Telegram send still reaches /fail).
-  if (outcome.status === 'rpc-error' && (outcome.extraLines?.length ?? 0) > 0) {
-    await deps.ping('fail', ['mako-rounds-watch', 'ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...outcome.extraLines!].join('\n'));
+  if (outcome.status === 'rpc-error' && (outcome.refusedOnFail?.length ?? 0) > 0) {
+    await deps.ping('fail', ['mako-rounds-watch', 'ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...outcome.refusedOnFail!].join('\n'));
   }
   if (outcome.status === 'rpc-error' || outcome.status === 'lease-lost') return outcome;
   if (outcome.status === 'telegram-failed' || outcome.conditions.length > 0) {
@@ -498,7 +501,7 @@ async function walletsOnFail(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS
     return failed;
   }
   // Telegram refused them: the run stays rpc-error, but these lines still go to Healthchecks /fail (adversary pass 4).
-  return { ...failed, extraLines: due.map((e) => e.line) };
+  return { ...failed, refusedOnFail: due.map((e) => e.line) };
 }
 
 /// Diagnostic (2026-10-13): which read failed and how, without any URL or secret (kinds, HTTP status, JSON-RPC
