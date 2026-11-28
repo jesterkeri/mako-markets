@@ -12,8 +12,8 @@ export const PKG = resolve(here, '..');
 export function findContracts(): string | null {
   const candidates = [
     process.env.MAKO_CONTRACTS_DIR,
-    join(PKG, '..', '..', '..', '..', '..', 'mako-contracts', '.claude', 'worktrees', 'outcome-exchange'),
-    join(PKG, '..', '..', 'mako-contracts', '.claude', 'worktrees', 'outcome-exchange'),
+    join(PKG, '..', '..', '..', '..', '..', 'mako-contracts', '.claude', 'worktrees', 'order-signer'),
+    join(PKG, '..', '..', 'mako-contracts', '.claude', 'worktrees', 'order-signer'),
   ].filter((c): c is string => !!c);
   return candidates.map((c) => resolve(c)).find((c) => existsSync(join(c, 'out', 'MakoOutcomeExchangeV1.sol', 'MakoOutcomeExchangeV1.json'))) ?? null;
 }
