@@ -40,6 +40,17 @@ export const GAS_CEILING = 4_026_000n;
 export const REFUSE_AT_BADSIG = 1;
 export const REFUSE_AT_OTHER = 3;
 export const RECEIPT_POLLS = 8;
+/// wrangler.toml [limits] subrequests: every node read, broadcast and report of one alarm counts, and the 51st throws.
+/// A throw leaves `pending` as it was, so a step that always needs more would fail the same way every tick and stop all
+/// settlement (adversary R25). The settler counts what it spends and stops optional work (receipt polls, reporting old
+/// outcomes) before the limit; the rest of a settlement is bounded, pinned in test/settler-budget.test.ts.
+export const SUBREQUESTS = 50;
+/// Worst case of one settlement before its receipt polls (test/settler-budget.test.ts): chain id, paused, operator and
+/// funder reads, 3 wallet reads for each of up to 11 contract parties (each read once per tick), then trace, estimate,
+/// base fee, priority fee, balance, nonce and broadcast.
+export const SETTLE_BEFORE_RECEIPT = 4 + 3 * 11 + 7;
+/// One receipt poll, the two reads of a reverted receipt, and the outcome's report.
+const RECEIPT_TAIL = 4;
 export const RECEIPT_POLL_MS = 400;
 /// How many times one match is rebuilt without a party that failed a check, before it is held.
 const MAX_REBUILDS = 4;
@@ -114,7 +125,13 @@ function without(p: WireProposal, hash: Hex): WireProposal | null {
 }
 
 export class Settler {
-  constructor(private d: SettleDeps) {}
+  /// Subrequests spent in this alarm (node reads and broadcasts through the chain's fetch, plus market reports).
+  private spent = 0;
+
+  constructor(private d: SettleDeps) {
+    const net = d.chain.net;
+    this.d = { ...d, chain: { ...d.chain, net: { ...net, fetch: (i, x) => (this.spent++, net.fetch(i, x)) } } };
+  }
 
   // ------------------------------------------------------------------ storage helpers
   private meta(k: string): string | null {
@@ -208,8 +225,10 @@ export class Settler {
 
   /// One step of work: tell the markets, resolve a transaction in flight, or settle the pending proposal.
   async run(): Promise<void> {
-    await this.flushOutbox();
+    this.spent = 0;
+    await this.flushOutbox(SUBREQUESTS - SETTLE_BEFORE_RECEIPT - RECEIPT_TAIL);
     try {
+      this.spent++; // its one chain-id read goes through the deps' own fetch, not the counted chain
       await this.d.verifyChain();
     } catch (err) {
       if (err instanceof ChainError) {
@@ -229,7 +248,7 @@ export class Settler {
       if (err instanceof ChainError) this.alertOnce('settler_rpc', `${err.method} ${err.kind}`);
       else throw err;
     }
-    await this.flushOutbox();
+    await this.flushOutbox(SUBREQUESTS);
   }
 
   // ------------------------------------------------------------------ reporting
@@ -251,13 +270,16 @@ export class Settler {
     return e;
   }
 
-  private async flushOutbox() {
+  /// Reports kept outcomes while fewer than `limit` subrequests are spent; the rest wait for the next tick, in order.
+  private async flushOutbox(limit: number) {
     const failed = new Set<string>(); // a market that did not take one outcome gets none of its later ones this pass
     for (const r of this.d.sql.exec<{ id: number; market_id: string; body: string }>(`SELECT id, market_id, body FROM outbox ORDER BY id`).toArray()) {
       if (failed.has(r.market_id)) continue;
+      if (this.spent >= limit) break;
       try {
         // The outbox id goes with the outcome: a retry after a lost answer carries the same id, and the market applies
         // each id once.
+        this.spent++;
         await this.d.report(r.market_id, { ...(JSON.parse(r.body) as Outcome), id: `${this.epoch()}-${r.id}` });
         this.d.sql.exec(`DELETE FROM outbox WHERE id = ?`, r.id);
       } catch {
@@ -293,6 +315,7 @@ export class Settler {
     if (!day) return this.hold(p0, 'held_funder_unreadable', 'the funder cap could not be read; nothing is sent');
 
     let p: WireProposal = p0;
+    const supported = new Set<Hex>(); // contract parties read as supported wallets this tick
     const dropped: { hash: Hex; reason: string }[] = [];
     let data: Hex | null = null;
     let gasLimit = 0n;
@@ -320,6 +343,7 @@ export class Settler {
       const contract = await this.contractParties(p);
       let lost: Rec | null = null;
       for (const r of contract) {
+        if (supported.has(r.order.maker)) continue; // read once a tick: a rebuild does not read the same wallet again
         const code = await getCode(d.chain, r.order.maker);
         const single = await getStorageAt(d.chain, r.order.maker, `0x${'0'.repeat(64)}`);
         const handler = await getStorageAt(d.chain, r.order.maker, FALLBACK_HANDLER_SLOT);
@@ -327,6 +351,7 @@ export class Settler {
           lost = r;
           break;
         }
+        supported.add(r.order.maker);
       }
       if (lost) {
         dropped.push({ hash: lost.hash, reason: 'unsupported_wallet' });
@@ -408,6 +433,7 @@ export class Settler {
     this.alert70(day.sends + 1, day.reserved + reserve, day.cap);
 
     try {
+      this.spent++; // the broadcast goes through the deps' own fetch, not the counted chain
       await d.broadcast(raw);
     } catch {
       // Not knowing whether the node took it is not a reason to send again: recovery re-broadcasts the same
@@ -440,6 +466,8 @@ export class Settler {
     for (let i = 0; i < RECEIPT_POLLS; i++) {
       const row = this.inFlight();
       if (!row) return;
+      // Out of subrequests: the transaction stays in flight and the next tick's recovery reads its receipt.
+      if (this.spent + RECEIPT_TAIL > SUBREQUESTS) return;
       const r = await getReceipt(this.d.chain, row.hash);
       if (r) return this.onReceipt(row, r);
       await this.d.sleep(RECEIPT_POLL_MS);
@@ -467,6 +495,7 @@ export class Settler {
     if ((await getTxInput(d.chain, row.hash)) === null) {
       // Logged but not known to the node: the same signed bytes go out again (same hash, same nonce).
       try {
+        this.spent++;
         await d.broadcast(row.raw);
       } catch {
         this.alertOnce('broadcast_unconfirmed', 'the logged transaction could not be re-broadcast; trying again next tick');
