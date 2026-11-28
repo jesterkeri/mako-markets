@@ -2,7 +2,7 @@
 
 The off-chain order matcher for Mako Market's own markets: a Cloudflare Worker with one Durable Object per market.
 Design: `.claude/design/OFFCHAIN_MATCHING_PLAN.md` r31 draft 7 (slice 2). It talks to `MakoOutcomeExchangeV1`
-(`mako-contracts` branch `feat/outcome-exchange-v1`, commit `e386bf4`).
+(`mako-contracts` main at `2dc34f5`, which carries the registered order signer; branch history `feat/exchange-order-signer`).
 
 **Status: phases A and B built. Nothing is deployed, no key is funded, no user trades.** With `K`, the funder
 address and the operator key unset (as committed) the settler sends nothing.
@@ -21,8 +21,20 @@ address and the operator key unset (as committed) the settler sends nothing.
   duplicate) and the insert happen in one synchronous block, so two orders in flight cannot both pass.
 - **Supported wallets** (`src/wallets.ts`): plan 4.6, known code only. A signature that does not recover its maker
   is accepted only from a Mako email Safe (code hash, singleton slot and fallback-handler slot read with
-  `eth_getCode` and `eth_getStorageAt`, signing 65 bytes with `v` 31 or 32), then checked by the exchange's own
-  `isValidOrderSignature` with a 1,000,000 gas allowance.
+  `eth_getCode` and `eth_getStorageAt`), signing 65 bytes with `v` 31 or 32 or, by the registered path below, the
+  owner key's plain 65 bytes, then checked by the exchange's own `isValidOrderSignature` with a 1,000,000 gas
+  allowance.
+- **Registered order signer** (plan 4.5, `src/intake.ts` `planSignature`, `src/signers.ts`): a signature that recovers
+  a key other than the maker (contract rules: 65 bytes, low `s`, `v` 27 or 28) for a supported Safe is decided by the
+  exchange's own check (registry read and bounded `isOwner`, nothing falls through to EIP-1271), so a stale or revoked
+  key, a key that is no longer an owner and a key-recovering signature that needs EIP-1271 are all `bad_signature`.
+  The log cursor starts at the block read before that check. Every tick reads `OrderSignerSet` beside the cancel and
+  nonce logs; each named account that has a resting order is queued (meta `signer_pending`) and at most
+  `SIGNER_ACCOUNTS_PER_TICK` (5) queued accounts are re-checked per tick, once each, against the latest block (never
+  the log's `signer`): intake's plan, then one multicall of the exchange's check for its orders. A failing order goes
+  through `cancelOrder` (an order in flight is flagged and goes at release); a check that errors keeps the order and
+  queues the account again behind the others. Counted against no one. The settler takes a registered party's
+  `isOwner` frame as its check frame (allowlist check and out-of-gas blame, plan 6.2).
 - **Book and matching** (`src/book.ts`, `src/match.ts`): one SQLite row per order and signature; price-time
   priority; self-trade skipping; direct, mint and merge proposals with the per-kind fill rule. It never proposes a
   mint or merge whose maker prices sum above 100, a match across markets, a party in the contract's refused roles
@@ -52,7 +64,8 @@ address and the operator key unset (as committed) the settler sends nothing.
   and waits for the old key's transaction after a key change. Its outcomes go to the market objects through an
   outbox that is retried until delivered.
 - **Real-node test** (`integration/`, `pnpm test:integration`): the settler's own code against anvil in Monad mode
-  with the exchange deployed from the `mako-contracts` checkout; skips, saying why, when anvil or the checkout is
+  with the exchange deployed from the `mako-contracts` checkout (the real Safe v1.4.1 code and the vectors' own
+  Safes for the registered-signer cases); skips, saying why, when anvil or the checkout is
   missing. CI does not run it.
 - `RUNBOOK.md`: plan 6.5, copied verbatim.
 
@@ -66,7 +79,7 @@ address and the operator key unset (as committed) the settler sends nothing.
 | `POST /market/:id/restart` | a person restarts a market the settler stopped; `x-matcher-secret` |
 
 Refusal codes: `bad_request`, `wrong_market`, `bad_expiration`, `expired`, `bad_price`, `bad_size`,
-`size_below_minimum`, `bad_signature`, `signature_too_long` (copy C5), `signature_check_failed` (C5),
+`size_below_minimum`, `bad_signature` (a registered-signer signature the exchange refuses included), `signature_too_long` (copy C5), `signature_check_failed` (C5),
 `unsupported_wallet` (C7), `market_not_open`, `market_closed`, `bad_option`, `nonce_mismatch`, `order_cancelled`,
 `order_filled`, `account_refused_today`, `duplicate_order`, `too_many_orders`, `book_full` (409), `insufficient_cash`,
 `insufficient_shares`; 503: `not_configured`, `chain_read_failed`, `refusal_list_unavailable`.
@@ -117,13 +130,6 @@ approved. These are left out on purpose:
 Dropping a market's orders at trading close when no settlement ever reported `TradingClosed` (the matcher learns it
 only from a simulation), and a person's tool to release an in-flight mark the settler never reported on.
 
-## Registered order signer (plan 4.5): not built
-
-The contract at `e386bf4` has no `setOrderSigner` (plan Q10: only if S1's fallback fires). So there are no
-`orderSigner` reads, no registered path at intake, no `OrderSignerSet` handling and no P1r (aj) test. The code
-refuses any signature the contract would not accept today: a Safe-form signature is accepted only for a supported
-wallet, and a plain `v` 27 or 28 signature must recover the maker.
-
 ## Before any deploy
 
 - **The 2-second book feed needs a custom-domain route.** `GET /book/:id` is served from the Cache API. Cloudflare's
@@ -142,7 +148,7 @@ pnpm install --frozen-lockfile --ignore-workspace
 pnpm typecheck          # src and test
 pnpm test               # vitest in workerd (the real Durable Objects, a fake chain, no network)
 pnpm test:scripts       # node --test for scripts/vendor.mjs and scripts/assert-bundle.mjs
-pnpm test:integration   # optional: real anvil node, needs the mako-contracts checkout (not run in CI)
+pnpm test:integration   # optional: real anvil node, needs the mako-contracts checkout at 2dc34f5 (not run in CI)
 pnpm check:vendored     # vendored inputs vs sidecars (and vs the mako-contracts checkout where present)
 pnpm bundle && pnpm assert-bundle
 ```
