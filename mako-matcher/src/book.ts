@@ -27,10 +27,13 @@ export const SCHEMA = [
      in_flight INTEGER NOT NULL DEFAULT 0,
      refused INTEGER NOT NULL DEFAULT 0,
      remove_at_release INTEGER NOT NULL DEFAULT 0,
-     -- 1: this booking may have a match it has not had its turn for: new, its last search found a match that was not
-     -- handed off, or an older or the same booking came back on the book since (wakeFrom); every pass tries waiting
-     -- bookings as takers in arrival order (adversary R29)
-     waiting INTEGER NOT NULL DEFAULT 0
+      -- 1: this booking may have a match it has not had its turn for: new, its last search found a match that was not
+      -- handed off, or an older or the same booking came back on the book since (wakeFrom); every pass tries waiting
+      -- bookings as takers in arrival order (adversary R29)
+      waiting INTEGER NOT NULL DEFAULT 0,
+      -- 1 when the signature recovers the maker itself (the contract's step 1): no order signer, owner or wallet code can
+      -- change its verdict, so an OrderSignerSet log never re-checks it (adversary on 73fdca8). 0 = re-check it.
+      self_signed INTEGER NOT NULL DEFAULT 0
    )`,
   `CREATE INDEX IF NOT EXISTS orders_maker ON orders (maker)`,
   // Bookings removed because their account is excluded, by `seq` (one booking; never reused). Intake answers from it
@@ -136,10 +139,10 @@ export function openCount(sql: SqlStorage, maker: Hex): number {
   return Number(sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM orders WHERE maker = ?`, maker).one().n);
 }
 
-export function insertOrder(sql: SqlStorage, o: OrderTuple, hash: Hex, signature: Hex, fee: bigint, filled: bigint, now: number, waiting = false): void {
+export function insertOrder(sql: SqlStorage, o: OrderTuple, hash: Hex, signature: Hex, fee: bigint, filled: bigint, now: number, waiting = false, selfSigned = false): void {
   sql.exec(
-    `INSERT INTO orders (hash, maker, salt, market_id, option, is_buy, price, size, expiration, nonce, signature, fee, filled, created_at, waiting)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO orders (hash, maker, salt, market_id, option, is_buy, price, size, expiration, nonce, signature, fee, filled, created_at, waiting, self_signed)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     hash,
     o.maker,
     o.salt.toString(),
@@ -155,6 +158,7 @@ export function insertOrder(sql: SqlStorage, o: OrderTuple, hash: Hex, signature
     filled.toString(),
     now,
     waiting ? 1 : 0,
+    selfSigned ? 1 : 0,
   );
 }
 

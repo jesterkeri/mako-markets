@@ -47,6 +47,8 @@ export interface RecordedCall {
   name?: string;
   gas?: string;
   batch?: boolean;
+  /// For eth_getCode and eth_getStorageAt: the account read.
+  address?: string;
 }
 
 class Revert extends Error {
@@ -351,6 +353,8 @@ export function makeFetch(w: World): typeof fetch {
         }
       }
       w.calls.push({ method, name: name === 'aggregate3' ? 'aggregate3' : name, gas: tx.gas });
+    } else if (method === 'eth_getCode' || method === 'eth_getStorageAt') {
+      w.calls.push({ method, address: lower(params[0] as string) });
     } else {
       w.calls.push({ method });
     }
