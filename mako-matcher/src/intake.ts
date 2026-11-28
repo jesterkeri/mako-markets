@@ -103,7 +103,8 @@ export async function intakeOrder(d: IntakeDeps, rawBody: unknown): Promise<Inta
     } else if (chain.balance < res.shares + remaining) {
       return refuse('insufficient_shares');
     }
-    insertOrder(d.sql, order, hash, signature, chain.fee, filled, d.now());
+    // waiting: a new booking is searched as a taker, in arrival order behind any older waiting booking (adversary R29)
+    insertOrder(d.sql, order, hash, signature, chain.fee, filled, d.now(), true);
     // The option count never changes after creation; the matcher needs it for set matches.
     setMeta(d.sql, 'n_options', String(chain.market.nOptions));
     // Moved back, never forward: re-reading a block's cancels is harmless (a cancelled hash is refused at intake, and a

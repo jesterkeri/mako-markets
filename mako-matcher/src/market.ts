@@ -25,7 +25,8 @@ export interface MarketDeps {
   refusalsSince(since: string): Promise<{ maker: Hex; day: string }[]>;
   /// Hands a proposal to the settler. `accepted: false` only for the settler's explicit refusal; throws when the
   /// answer is lost or unreadable (the proposal may have been taken).
-  settle(body: unknown): Promise<{ accepted: boolean }>;
+  /// `reason`: the settler's refusal reason, when it gave one.
+  settle(body: unknown): Promise<{ accepted: boolean; reason?: string }>;
   /// Every order hash the settler still holds a proposal or an undelivered outcome for. Throws when unreadable.
   held(): Promise<Set<string>>;
 }
@@ -61,7 +62,8 @@ export function realDeps(env: Env): MarketDeps {
     },
     async settle(body) {
       const res = await settler().fetch(new Request('https://settler/settle', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
-      return handoffAnswer(await res.text());
+      const text = await res.text();
+      return { ...handoffAnswer(text), reason: refusalReason(text) };
     },
     async held() {
       const res = await settler().fetch(new Request('https://settler/held'));
@@ -86,6 +88,22 @@ export function handoffAnswer(text: string): { accepted: boolean } {
   if (typeof a !== 'boolean') throw new Error('hand-off answer unreadable');
   return { accepted: a };
 }
+
+/// The `error` a refusal carries, if any (bounded); never needed to read the answer itself.
+export function refusalReason(text: string): string | undefined {
+  try {
+    const e = (JSON.parse(text) as { error?: unknown } | null)?.error;
+    return typeof e === 'string' ? e.slice(0, 60) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/// Refusals of THIS proposal, which the same proposal would get again: its parties go back to the book without waiting,
+/// so they cannot take every hand-off of the market while the rotation's other takers wait. Any other refusal (busy,
+/// an undelivered outcome, a held configuration, a party refused today) refuses whatever is proposed next, or clears on
+/// the next read, so the parties keep their place in line (adversary R29).
+const PROPOSAL_REFUSALS = new Set(['bad_proposal', 'too_large', 'bad_request', 'not_found']);
 
 export class MatcherMarket extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -183,9 +201,14 @@ export async function handleRequest(state: DurableObjectState, env: Env, req: Re
     // this booking, not just this signed order: the same hash can be removed and booked again meanwhile (Codex R8 F1)
     const seq = result.order.seq;
     try {
-      const r = await matchPass(state, cfg, deps, alert, [seq]);
-      handedOff = r.handedOff;
-      handoff = r.answer ?? null;
+      // Every waiting booking takes its turn in arrival order, this one included (it was booked waiting), with the
+      // tick's work bound; a booking not reached stays waiting and the next pass tries it first (adversary R29).
+      const r = await matchPass(state, cfg, deps, alert, [], TICK_WORK);
+      // the hand-off is this booking's only if this booking is in it (an older waiting order may have taken first)
+      if (r.partySeqs?.includes(seq)) {
+        handedOff = r.handedOff;
+        handoff = r.answer ?? null;
+      }
     } catch (err) {
       alert('match_failed', err instanceof Error ? err.name : 'error');
     }
@@ -278,7 +301,8 @@ function serialize(p: Proposal) {
 /// continues from that taker); `tried`: how many takers it searched.
 /// `answer`: the settler's answer to the hand-off, when there was one (accepted, an explicit refusal such as `busy` or
 /// `party_refused`, or unknown: the answer was lost and the marks stay).
-export type PassResult = { handedOff: number; resumeAt: number | null; finished: boolean; budgetStop?: boolean; tried?: number; answer?: HandoffAnswer };
+/// `partySeqs`: the bookings in that hand-off (intake reports a hand-off only to a booking in it).
+export type PassResult = { handedOff: number; resumeAt: number | null; finished: boolean; budgetStop?: boolean; tried?: number; answer?: HandoffAnswer; partySeqs?: number[] };
 export type HandoffAnswer = 'accepted' | 'refused' | 'unknown';
 
 export async function matchPass(state: DurableObjectState, cfg: Config, deps: MarketDeps, alert: Alert, takerSeqs: number[] | null, budget?: number): Promise<PassResult> {
@@ -291,7 +315,11 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
   // later order of a crossing pair is the taker and the resting order sets the price.
   // Takers by booking (`seq`), never by hash: the caller's booking can be removed and the same signed order booked again
   // before this pass reads the book, and that newer booking is not the caller's to try (Codex MATCHER R9 F2).
-  const takers = (takerSeqs === null ? book : book.filter((o) => takerSeqs.includes(o.seq))).sort((a, b) => a.seq - b.seq);
+  // Waiting bookings (new, released from a match, part filled, or last searched with a match that was not handed off)
+  // are always takers too, merged in by arrival: a newer order never takes ahead of an older one still waiting for its
+  // turn, nor takes it as a maker first (adversary R29).
+  const takers = (takerSeqs === null ? book : book.filter((o) => o.waiting || takerSeqs.includes(o.seq))).sort((a, b) => a.seq - b.seq);
+  const setWaiting = (seq: number, on: boolean) => sql.exec(`UPDATE orders SET waiting = ? WHERE seq = ?`, on ? 1 : 0, seq);
   const nOptions = Number(getMeta(sql, 'n_options') ?? 0);
   if (takers.length === 0 || nOptions < 2) return { handedOff: 0, resumeAt: null, finished: true };
   // A stopped market matches nothing until a person restarts it (plan 6.2).
@@ -310,7 +338,10 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
     if (budget !== undefined && tried > 0 && work.used >= budget) return { handedOff: 0, resumeAt: taker.seq, finished: false, budgetStop: true, tried };
     tried++;
     let p = propose(taker, book, opts);
-    if (!p) continue;
+    if (!p) {
+      setWaiting(taker.seq, false);
+      continue;
+    }
     if (!checked) {
       // every maker this pass can propose, in at most ceil(MAX_BOOK_ORDERS / ROLE_CHUNK) multicalls plus one read
       try {
@@ -322,12 +353,16 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
         for (const a of await syncRefusals(sql, deps)) blocked.add(a);
       } catch (err) {
         alert('match_read_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'refusal list unreadable');
+        setWaiting(taker.seq, true); // it has a match, not yet handed off
         return { handedOff: 0, resumeAt: null, finished: false };
       }
       checked = true;
       // every party of every proposal from here on is a checked maker of `book`; search again without the refused
       if ([p.taker.maker, ...p.makers.map((m) => m.maker)].some((a) => blocked.has(lc(a)))) p = propose(taker, book, opts);
-      if (!p) continue;
+      if (!p) {
+        setWaiting(taker.seq, false);
+        continue;
+      }
     }
     // Marked BEFORE the hand-off, so the settler's report cannot arrive ahead of the mark; released again if the
     // settler does not take the proposal.
@@ -344,19 +379,33 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
       const now = getOrder(sql, h);
       const was = snap.get(h);
       return !now || !was || now.seq !== was.seq || now.inFlight || now.filled !== was.filled;
-    })) return { handedOff: 0, resumeAt: taker.seq, finished: false }; // this taker again next time
+    })) {
+      setWaiting(taker.seq, true); // this taker again next time, ahead of newer ones
+      return { handedOff: 0, resumeAt: taker.seq, finished: false };
+    }
     markInFlight(sql, hashes, deps.now());
     // Only the settler's explicit refusal releases the marks. A lost or unreadable answer may hide an acceptance
     // (the settler stores the proposal before it answers), so the marks stay until the settler reports, or until
     // the stale-mark check finds the settler does not hold them.
     let answer: HandoffAnswer = 'unknown';
+    let reason: string | undefined;
     try {
-      answer = (await deps.settle(serialize(p))).accepted ? 'accepted' : 'refused';
+      const a = await deps.settle(serialize(p));
+      answer = a.accepted ? 'accepted' : 'refused';
+      reason = a.reason;
     } catch {
       alert('handoff_unconfirmed', 'the settler did not answer the hand-off; its orders stay marked until it is known');
     }
-    if (answer === 'refused') releaseInFlight(sql, hashes, deps.now());
-    return { handedOff: 1, resumeAt: taker.seq + 1, finished: false, answer };
+    // Refused: every party back on the book, waiting (releaseInFlight); otherwise they are in flight.
+    if (answer === 'refused') {
+      releaseInFlight(sql, hashes, deps.now());
+      // newer orders stay woken (they may cross the parties now back); the parties themselves lose their place
+      if (reason !== undefined && PROPOSAL_REFUSALS.has(reason)) {
+        for (const o of [p.taker, ...p.makers]) setWaiting(o.seq, false);
+        alert('handoff_rejected', `the settler refused the proposal itself (${reason}); its orders wait for the rotation`);
+      }
+    }
+    return { handedOff: 1, resumeAt: taker.seq + 1, finished: false, answer, partySeqs: [p.taker.seq, ...p.makers.map((m) => m.seq)] };
   }
   return { handedOff: 0, resumeAt: null, finished: true, tried };
 }

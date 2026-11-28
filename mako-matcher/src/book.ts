@@ -25,7 +25,11 @@ export const SCHEMA = [
      created_at INTEGER NOT NULL,
      in_flight INTEGER NOT NULL DEFAULT 0,
      refused INTEGER NOT NULL DEFAULT 0,
-     remove_at_release INTEGER NOT NULL DEFAULT 0
+     remove_at_release INTEGER NOT NULL DEFAULT 0,
+     -- 1: this booking may have a match it has not had its turn for: new, its last search found a match that was not
+     -- handed off, or an older or the same booking came back on the book since (wakeFrom); every pass tries waiting
+     -- bookings as takers in arrival order (adversary R29)
+     waiting INTEGER NOT NULL DEFAULT 0
    )`,
   `CREATE INDEX IF NOT EXISTS orders_maker ON orders (maker)`,
   // Bookings removed because their account is excluded, by `seq` (one booking; never reused). Intake answers from it
@@ -56,6 +60,8 @@ export interface BookOrder extends OrderTuple {
   createdAt: number;
   /// In a proposal the settler accepted and has not yet reported on (survives a restart).
   inFlight: boolean;
+  /// see the `waiting` column
+  waiting: boolean;
 }
 
 type Row = {
@@ -75,6 +81,7 @@ type Row = {
   filled: string;
   created_at: number;
   in_flight: number;
+  waiting: number;
 };
 
 function fromRow(r: Row): BookOrder {
@@ -98,6 +105,7 @@ function fromRow(r: Row): BookOrder {
     remaining: size - filled,
     createdAt: r.created_at,
     inFlight: r.in_flight !== 0,
+    waiting: r.waiting !== 0,
   };
 }
 
@@ -124,10 +132,10 @@ export function openCount(sql: SqlStorage, maker: Hex): number {
   return Number(sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM orders WHERE maker = ?`, maker).one().n);
 }
 
-export function insertOrder(sql: SqlStorage, o: OrderTuple, hash: Hex, signature: Hex, fee: bigint, filled: bigint, now: number): void {
+export function insertOrder(sql: SqlStorage, o: OrderTuple, hash: Hex, signature: Hex, fee: bigint, filled: bigint, now: number, waiting = false): void {
   sql.exec(
-    `INSERT INTO orders (hash, maker, salt, market_id, option, is_buy, price, size, expiration, nonce, signature, fee, filled, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO orders (hash, maker, salt, market_id, option, is_buy, price, size, expiration, nonce, signature, fee, filled, created_at, waiting)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     hash,
     o.maker,
     o.salt.toString(),
@@ -142,6 +150,7 @@ export function insertOrder(sql: SqlStorage, o: OrderTuple, hash: Hex, signature
     fee.toString(),
     filled.toString(),
     now,
+    waiting ? 1 : 0,
   );
 }
 
@@ -228,8 +237,16 @@ export function releaseInFlight(sql: SqlStorage, hashes: Hex[], now: number): vo
     recordRefused(sql, sql.exec<{ seq: number }>(`DELETE FROM orders WHERE hash = ? AND refused = 1 RETURNING seq`, h).toArray(), now);
     // cancelled or expired while in flight: removed now its match is over (removeWhere)
     sql.exec(`DELETE FROM orders WHERE hash = ? AND remove_at_release = 1`, h);
-    sql.exec(`UPDATE orders SET in_flight = 0 WHERE hash = ?`, h);
+    const back = sql.exec<{ seq: number }>(`UPDATE orders SET in_flight = 0 WHERE hash = ? RETURNING seq`, h).toArray()[0];
+    if (back) wakeFrom(sql, back.seq);
   }
+}
+
+/// A booking back on the book (released from a match, or part filled) can cross every NEWER booking, including ones
+/// searched while it was in flight that found nothing: all of them are waiting again, so each takes its turn in arrival
+/// order before any later order can take ahead of it or take it as a maker (adversary R29).
+export function wakeFrom(sql: SqlStorage, seq: number): void {
+  sql.exec(`UPDATE orders SET waiting = 1 WHERE seq >= ?`, seq);
 }
 
 /// Records bookings removed as refused (see refused_drops).
@@ -245,7 +262,10 @@ export function applyFill(sql: SqlStorage, hash: Hex, fill: bigint, now: number)
   const filled = o.filled + fill;
   sql.exec(`INSERT OR REPLACE INTO order_fills (hash, filled, at) VALUES (?, ?, ?)`, hash, filled.toString(), now);
   if (filled >= o.size) sql.exec(`DELETE FROM orders WHERE hash = ?`, hash);
-  else sql.exec(`UPDATE orders SET filled = ? WHERE hash = ?`, filled.toString(), hash);
+  else {
+    sql.exec(`UPDATE orders SET filled = ? WHERE hash = ?`, filled.toString(), hash);
+    wakeFrom(sql, o.seq);
+  }
 }
 
 /// Plan 6.2: an account refused for a UTC day has the orders it had booked by the end of that day dropped as refused,

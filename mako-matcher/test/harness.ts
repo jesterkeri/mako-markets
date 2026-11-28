@@ -27,6 +27,8 @@ export interface Harness {
   /// Moves the clock to `ms` on a later UTC day: today's refusals become earlier rows, the new day's list is empty.
   turnDay(ms: number): void;
   settleAccepts: boolean;
+  /// the reason a refusal carries when settleAccepts is false (none: as a busy settler without a reason)
+  settleReason?: string;
   settlerDown: boolean;
   /// What the settler reports it holds (hashes).
   held: string[];
@@ -136,7 +138,7 @@ export async function fresh(id = '1'): Promise<Harness> {
         return { accepted: false };
       }
       h.settled.push(b);
-      return { accepted: h.settleAccepts };
+      return h.settleAccepts ? { accepted: true } : { accepted: false, reason: h.settleReason };
     },
     async held() {
       if (h.settlerDown) throw new Error('down');

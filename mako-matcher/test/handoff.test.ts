@@ -49,17 +49,18 @@ describe('hand-off to the settler', () => {
     expect(await h.sql('SELECT COUNT(*) AS n FROM orders')).toEqual([{ n: 2 }]);
   });
 
-  it('a refused pair is handed over again on every rotation, until a settler takes it (at most one hand-off per pass)', async () => {
-    // Codex MATCHER R3 F2: the full pass rotates below a cursor. After the hand-off at the newer order the next tick
-    // tries the orders below it (here the resting sell, which crosses nothing older), then the rotation starts again.
+  it('a refused pair is handed over again on every tick, until a settler takes it (at most one hand-off per pass)', async () => {
+    // A refusal that is not about the proposal itself (here a settler with no reason, as when busy) puts the pair back
+    // waiting, so each tick offers it first (adversary R29: it keeps its place ahead of newer orders); one hand-off per
+    // pass still (Codex MATCHER R3 F2).
     await put(['directMakerSell', 'directTakerBuy']);
     expect(h.settled).toHaveLength(1);
     await h.tick();
     expect(h.settled).toHaveLength(2);
     await h.tick();
-    expect(h.settled).toHaveLength(2);
-    await h.tick();
     expect(h.settled).toHaveLength(3);
+    await h.tick();
+    expect(h.settled).toHaveLength(4);
     expect(await h.sql('SELECT COUNT(*) AS n FROM orders')).toEqual([{ n: 2 }]);
   });
 

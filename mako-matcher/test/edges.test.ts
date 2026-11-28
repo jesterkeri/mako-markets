@@ -109,7 +109,7 @@ describe('the settler dependencies when the settler misbehaves', () => {
 
   it('a settle answer is the boolean `accepted` the settler wrote; anything else is no answer (throws), never a refusal', async () => {
     expect(await withStub(async () => new Response('{"accepted":true}', { status: 200 })).settle({})).toEqual({ accepted: true });
-    expect(await withStub(async () => new Response('{"ok":false,"accepted":false,"error":"busy"}', { status: 503 })).settle({})).toEqual({ accepted: false });
+    expect(await withStub(async () => new Response('{"ok":false,"accepted":false,"error":"busy"}', { status: 503 })).settle({})).toEqual({ accepted: false, reason: 'busy' }); // the reason rides along (adversary R29)
     // the body decides, not the status: a settler that wrote accepted:true took the proposal
     expect(await withStub(async () => new Response('{"accepted":true}', { status: 503 })).settle({})).toEqual({ accepted: true });
     await expect(withStub(async () => new Response('{"accepted":"yes"}', { status: 200 })).settle({})).rejects.toThrow();
