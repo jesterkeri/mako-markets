@@ -60,7 +60,7 @@ export function applyOutcome(sql: SqlStorage, o: Outcome, alert: Alert, now: num
   // Applied once per id, in the same synchronous block as the changes (shortcut: one row per settlement is kept for
   // good; prune old ids if a market ever holds millions).
   if (sql.exec(`INSERT OR IGNORE INTO outcomes_seen (id) VALUES (?)`, o.id).rowsWritten === 0) return;
-  for (const a of o.applied ?? []) applyFill(sql, a.hash, BigInt(a.fill));
+  for (const a of o.applied ?? []) applyFill(sql, a.hash, BigInt(a.fill), now);
   for (const d of o.dropped ?? []) {
     const ord = getOrder(sql, d.hash);
     deleteByHash(sql, d.hash);

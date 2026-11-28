@@ -336,6 +336,8 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
     // The same booking, by `seq`: a hash removed and booked again since is a newer order with another time and
     // priority (Codex MATCHER R8 F1).
     const snap = new Map(book.map((o) => [o.hash, o]));
+    // stopped by an outcome applied while this pass awaited its reads (adversary R27): nothing more is handed off
+    if (getMeta(sql, 'stopped') !== null) return { handedOff: 0, resumeBelow: null, finished: false };
     if (hashes.some((h) => {
       const now = getOrder(sql, h);
       const was = snap.get(h);
@@ -416,6 +418,7 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   deleteExpired(sql, Math.floor(deps.now() / 1000));
   // refusal records no intake can still be waiting for (on an emptied book too)
   sql.exec(`DELETE FROM refused_drops WHERE at < ?`, deps.now() - REFUSED_DROP_KEEP_MS);
+  sql.exec(`DELETE FROM filled_orders WHERE at < ?`, deps.now() - REFUSED_DROP_KEEP_MS);
   if (countOrders(sql) === 0) {
     delMeta(sql, 'log_cursor');
     delMeta(sql, 'refusals_since'); // an empty book has nothing to drop: the next read starts from its own day

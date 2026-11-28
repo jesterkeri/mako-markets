@@ -87,6 +87,8 @@ export async function intakeOrder(d: IntakeDeps, rawBody: unknown): Promise<Inta
     if (order.expiration <= BigInt(Math.floor(d.now() / 1000))) return refuse('expired');
     const live = allOrders(d.sql).filter((o) => o.expiration > BigInt(nowS));
     if (live.some((o) => o.hash === hash) || getOrder(d.sql, hash)) return refuse('duplicate_order');
+    // filled whole by an outcome while this request awaited: its chain read above is older than that fill (adversary R27)
+    if (d.sql.exec(`SELECT 1 FROM filled_orders WHERE hash = ?`, hash).toArray().length > 0) return refuse('order_filled');
     if (live.filter((o) => o.maker === order.maker).length >= MAX_OPEN_ORDERS) return refuse('too_many_orders');
     // Codex MATCHER R3 F2: a market-wide cap, so the matcher's work per search and per tick has a bound.
     if (live.length >= MAX_BOOK_ORDERS) return refuse('book_full', 409);
