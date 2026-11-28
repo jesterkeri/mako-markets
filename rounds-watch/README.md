@@ -24,6 +24,20 @@ Healthchecks accepts it (HTTP 2xx, body "OK"); a timeout, 429 or 5xx sends the s
 
 A one-sided round is not flagged: it never settles by design and refunds OneSided.
 
+**Low wallet balance.** Each run reads the balance of the keeper, the two Rounds house creators and the pools
+resolver wallet (one Multicall3 request, together with the house state below). A wallet holding less than **3 days of
+its measured daily burn** (`src/thresholds.ts` cites each measurement) is said on Telegram when first seen and again
+no sooner than every 6 hours while it stays below; a top-up ends it. While any wallet is below, the Healthchecks check
+is pinged `/fail`. A balance that could not be read neither alerts nor clears an alert, and with nothing else to say
+the run sends no ping, like any RPC failure.
+
+**Missed Rounds slot.** Rounds are booked one per `INTERVAL_S` (2 hours) on whole multiples of it
+(`rounds-scheduler/src/plan.ts`). A slot whose booking deadline (10 minutes before its start, the contract's minimum
+lead, plus 60 seconds) has passed with no round starting then is said once, naming the slot and its house, and saying
+whether the scheduler's own by-design skip rules explain it (its house holds an unfinished round, or the
+active-round cap is reached), from the chain's state at the time of the alert. Slots are judged only once every round
+has been read, only from the moment this watch first ran with slot judging, and only within 6 hours of now.
+
 It holds no wallet key and sends nothing on-chain. It is separate from the keeper so it fails independently
 of it, and from the V4 watchdog, which by design holds no credentials and signs nothing.
 
@@ -37,7 +51,10 @@ caught by missing pings. An RPC outage sends no ping, so a lasting one shows up 
 1. In Healthchecks, create a check: period 5 minutes, grace 15 minutes.
 2. `wrangler login`, then from this directory: `scripts/watch-secrets.sh` (Data Streams + Healthchecks),
    and the Telegram token and chat id with `mako-design/scripts/bw-secret-to-worker.sh` (see the script's header).
-3. Set `ROUNDS_ADDRESS` in `wrangler.toml` `[vars]` once the contract is deployed, then `pnpm deploy`.
+3. Set `ROUNDS_ADDRESS` in `wrangler.toml` `[vars]` once the contract is deployed, then `pnpm deploy`. The wallet addresses
+   and `INTERVAL_S` in `[vars]` must match keeper/ and rounds-scheduler/.
+
+Each run makes at most 14 outbound requests and 3 Durable Object calls, 17 of the 20 allowed (`test/budget.test.ts`).
 
 ## Development
 

@@ -13,10 +13,13 @@ import { AGGREGATE3_ABI, MULTICALL3 } from '../src/multicall';
 import { makeNet } from '../src/net';
 import { runWatch, UNSETTLED_ALERT_S, type WatchConfig, type WatchDeps } from '../src/run';
 import { INITIAL_META, type Meta } from '../src/state';
+import { answerExtra, freshExtras, isExtra } from './extras-fake';
+import { cfg as worldCfg, HOUSE1, HOUSE2 } from './world';
 
 const RPC = 'https://rpc.test';
 const DS = 'https://ds.test';
 const cfg: WatchConfig = {
+  ...worldCfg,
   roundsAddress: '0x00000000000000000000000000000000000A11CE',
   rpcUrl: RPC,
   datastreamsUrl: DS,
@@ -70,7 +73,9 @@ function roundResult(r: R) {
   };
 }
 
+const extras = freshExtras([HOUSE1, HOUSE2]);
 function answerRead(data: Hex): Hex {
+  if (isExtra(data)) return (answerExtra(extras, data) as { result: Hex }).result;
   const { functionName, args } = decodeFunctionData({ abi: WATCH_ABI, data });
   if (functionName === 'roundCount') return encodeAbiParameters([{ type: 'uint256' }], [BigInt(w.rounds.length)]);
   if (functionName === 'DURATION') return encodeAbiParameters([{ type: 'uint64' }], [900n]);

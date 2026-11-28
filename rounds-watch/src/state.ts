@@ -43,6 +43,16 @@ export interface Meta {
   /// larger than Healthchecks stores pages through every line across runs (Codex T2.0d r3). A round id, not a
   /// position, so lines appearing or leaving between runs cannot shift it past one (adversary on 5ac8a70).
   hcCursor: number;
+  /// Per watched wallet (label): when its low-balance alert was last DELIVERED (Telegram confirmed). Removed when the
+  /// balance is back at or above its threshold, so a top-up ends the repeats.
+  walletAlerted: Record<string, number>;
+  /// Per Rounds slot start (unix seconds): when its missed-slot alert was DELIVERED.
+  slotAlerted: Record<string, number>;
+  /// When this watch first ran with slot judging (unix seconds): only slots whose booking deadline is at or after it are
+  /// judged, since what it remembers of earlier rounds begins there.
+  slotSince: number | null;
+  /// Start times of rounds already read, the last 2 days: a finished round still covers its slot.
+  starts: number[];
   lastStatus: string | null;
   lastRunAt: number | null;
 }
@@ -55,6 +65,10 @@ export const INITIAL_META: Meta = {
   alerted: {},
   evidence: {},
   hcCursor: 0,
+  walletAlerted: {},
+  slotAlerted: {},
+  slotSince: null,
+  starts: [],
   lastStatus: null,
   lastRunAt: null,
 };

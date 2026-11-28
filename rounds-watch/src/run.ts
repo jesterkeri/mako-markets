@@ -10,6 +10,9 @@
 //
 // A one-sided round never settles by design (it refunds OneSided), so it is not a liveness failure.
 //
+// Two more alerts ride the same delivery (src/extras.ts): a bot wallet below 3 days of its measured burn, and a Rounds
+// booking slot whose deadline passed with no round.
+//
 // Delivery: Telegram, and an alert counts as said only once Telegram confirms it; until then it is retried
 // every run. Healthchecks is the independent path: it is pinged `/fail` while any round is in an alert
 // condition or Telegram failed, and `ok` otherwise, so the alarm also arrives by email and a watch that
@@ -21,6 +24,7 @@ import { REFUND_REASON, STATUS, WATCH_ABI } from './abi';
 import { send, type HttpResult, type Net } from './net';
 import { aggregate, decodeAggregate } from './multicall';
 import { rpcBatch, type RpcBatch, type RpcCall } from './rpc';
+import { balanceLine, BALANCE_REPEAT_MS, iso, readExtras, slotLine, slotsToJudge, STARTS_KEEP_S, type WalletCfg } from './extras';
 import type { AlertKind, Evidence, Meta, PendingNoPrice } from './state';
 
 /// N21: a round unsettled this long after close is flagged.
@@ -46,6 +50,12 @@ export interface WatchConfig {
   datastreamsUrl: string;
   datastreamsKey: string;
   datastreamsSecret: string;
+  /// The bot wallets whose balance is watched, each with its threshold.
+  wallets: WalletCfg[];
+  /// The two Rounds house creators, in house order (rounds-scheduler/src/plan.ts houseOf).
+  houses: [Hex, Hex];
+  /// Seconds between Rounds booking slots (the scheduler's INTERVAL_S).
+  intervalS: number;
 }
 
 export interface WatchDeps {
@@ -67,8 +77,10 @@ export type WatchStatus = 'quiet' | 'alerting' | 'telegram-failed' | 'rpc-error'
 
 export interface WatchOutcome {
   status: WatchStatus;
-  /// The alert lines this run tried to deliver (secret-free).
+  /// The round alert lines this run tried to deliver (secret-free).
   lines: string[];
+  /// The wallet and slot alert lines this run tried to deliver, ahead of the round lines (secret-free).
+  extraLines?: string[];
   /// The alert lines for this run's Healthchecks failure body: a page that rotates across runs.
   hcPage?: string[];
   /// The saved cursor (a round id) this page started from, and the round id the next page would start at. The
@@ -93,8 +105,6 @@ type ReportState = 'exists' | 'missing' | string;
 /// Telegram's limit is 4,096 characters; leave room.
 const TELEGRAM_CHARS = 4000;
 
-const iso = (s: number) => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
-
 /// Whether Healthchecks accepted a ping: HTTP 2xx with the body "OK". "OK (not found)" (an unknown check), a
 /// timeout, a 429 or a 5xx is not acceptance, so the page cursor stays and the page is sent again.
 export function healthchecksAccepted(res: HttpResult): boolean {
@@ -116,6 +126,10 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     alerted: { ...(m.alerted ?? {}) },
     evidence: { ...(m.evidence ?? {}) },
     hcCursor: m.hcCursor ?? 0,
+    walletAlerted: { ...(m.walletAlerted ?? {}) },
+    slotAlerted: { ...(m.slotAlerted ?? {}) },
+    slotSince: m.slotSince ?? null,
+    starts: [...(m.starts ?? [])],
     lastStatus: m.lastStatus ?? null,
     lastRunAt: m.lastRunAt ?? null,
   };
@@ -221,6 +235,8 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   }
   meta.active = [...active].sort((a, b) => a - b);
   if (fresh.length) meta.historyCursor = fresh[fresh.length - 1] + 1;
+  const nowMs = nowS * 1000;
+
 
   // What is in an alert condition now, and what has not been said yet.
   const conditions: string[] = [];
@@ -236,9 +252,41 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
     due.push({ round: noPriceView(Number(k), p), kind: 'no-price' });
   }
 
+  // Wallet balances and the house state: ONE more request. A failed read is carried as null and never read as zero or
+  // as "fine": it neither alerts nor clears (below), and the run is not reported ok.
+  const extra = await readExtras(deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
+  let extrasUnread = extra === null;
+  const extraDue: { line: string; said: () => void }[] = [];
+  cfg.wallets.forEach((wl, i) => {
+    const b = extra?.balances[i] ?? null;
+    if (b === null) {
+      extrasUnread = true;
+      return;
+    }
+    if (b >= wl.thresholdWei) {
+      delete meta.walletAlerted[wl.label];
+      return;
+    }
+    conditions.push(`${wl.label} balance below its threshold`);
+    const last = meta.walletAlerted[wl.label];
+    if (last === undefined || nowMs - last >= BALANCE_REPEAT_MS) extraDue.push({ line: balanceLine(wl, b), said: () => (meta.walletAlerted[wl.label] = nowMs) });
+  });
+
+  // Slots: remember the start of every round read (a finished round still covers its slot), then judge each slot whose
+  // booking deadline has passed. Not while the history scan has unread rounds: a missing round is then unproven.
+  meta.slotSince ??= nowS;
+  meta.starts = [...new Set([...meta.starts, ...rounds.map((r) => r.startTime)])].filter((s) => s >= nowS - STARTS_KEEP_S).sort((a, b) => a - b);
+  if (meta.historyCursor > count) {
+    const known = new Set(meta.starts);
+    for (const s of slotsToJudge(nowS, cfg.intervalS, meta.slotSince)) {
+      if (known.has(s) || meta.slotAlerted[String(s)] !== undefined) continue;
+      extraDue.push({ line: slotLine(s, cfg.intervalS, cfg.houses, extra), said: () => (meta.slotAlerted[String(s)] = nowMs) });
+    }
+  }
+  for (const k of Object.keys(meta.slotAlerted)) if (Number(k) < nowS - STARTS_KEEP_S) delete meta.slotAlerted[k];
+
   // Report checks, rotating across every due round: never checked first, then the oldest check. A due
   // round waits for its check before it is alerted, since N21's alert must carry the report state.
-  const nowMs = nowS * 1000;
   const needCheck = due
     .filter(({ round }) => {
       const e = meta.evidence[String(round.id)];
@@ -259,12 +307,14 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
 
   const ready = due.filter(({ round }) => meta.evidence[String(round.id)] !== undefined);
   const lines = ready.map(({ round, kind }) => alertLine(round, kind, meta.evidence[String(round.id)], nowS));
+  const extraLines = extraDue.map((e) => e.line);
 
-  // Telegram: as many whole lines as fit in one message; only those count as delivered on success.
+  // Telegram: as many whole lines as fit in one message, wallet and slot lines first; only those count as delivered on
+  // success.
   let status: WatchStatus = conditions.length ? 'alerting' : 'quiet';
   let text = 'Mako rounds watch';
   let included = 0;
-  for (const l of lines) {
+  for (const l of [...extraLines, ...lines]) {
     if (text.length + 2 + l.length > TELEGRAM_CHARS) break;
     text += '\n\n' + l;
     included++;
@@ -272,7 +322,8 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   if (included > 0) {
     const ok = await deps.telegram(text);
     if (ok) {
-      for (const { round, kind } of ready.slice(0, included)) {
+      for (const e of extraDue.slice(0, included)) e.said();
+      for (const { round, kind } of ready.slice(0, Math.max(0, included - extraDue.length))) {
         if (kind === 'no-price') delete meta.noPrice[String(round.id)];
         else meta.alerted[String(round.id)] = { ...(meta.alerted[String(round.id)] ?? {}), unsettled: nowMs };
       }
@@ -281,11 +332,15 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
     }
   }
 
+  // A balance or house read that failed is not "ok": with nothing else to say the run sends no ping at all, like any RPC
+  // failure, so a lasting one shows as missing pings.
+  if (extrasUnread && status === 'quiet') status = 'rpc-error';
+
   // The Healthchecks page: whole lines in round-id order, starting at the first round id at or after the saved
   // cursor, wrapping, as many as fit. The cursor is a ROUND ID, not a position, so rounds settling or new
   // alerts arriving between runs cannot shift it past a line (adversary on 5ac8a70). It is NOT moved here:
   // runWatch moves it only after Healthchecks accepts a ping that carried this page.
-  const pageBudget = HC_BODY_BYTES - HC_SUMMARY_BYTES - 200;
+  const pageBudget = HC_BODY_BYTES - HC_SUMMARY_BYTES - 200 - extraLines.reduce((n, l) => n + bytes(l) + 1, 0);
   const hcPage: string[] = [];
   let hcFrom: number | undefined;
   let hcNext: number | undefined;
@@ -313,7 +368,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   for (const k of Object.keys(meta.alerted)) if (!keep.has(k)) delete meta.alerted[k];
   for (const k of Object.keys(meta.evidence)) if (!keep.has(k)) delete meta.evidence[k];
 
-  return { status, lines, conditions, hcPage, hcFrom, hcNext };
+  return { status, lines, extraLines, conditions, hcPage, hcFrom, hcNext };
 }
 
 const noPriceView = (id: number, p: PendingNoPrice): RoundView => ({
@@ -343,7 +398,7 @@ export function failureBody(o: WatchOutcome): string {
   if (o.status === 'telegram-failed') {
     const page = o.hcPage ?? [];
     out.push(`TELEGRAM DELIVERY FAILED: ${page.length} of ${o.lines.length} alert lines in this ping; the rest rotate into the next pings.`);
-    out.push(...page);
+    out.push(...(o.extraLines ?? []), ...page);
   }
   return out.join('\n');
 }

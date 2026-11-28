@@ -4,8 +4,10 @@
 
 import { getAddress, type Hex } from 'viem';
 import { makeNet, send } from './net';
+import { MAX_REQUESTS } from './constants';
 import { healthchecksAccepted, runWatch, type WatchConfig } from './run';
 import type { WatchState } from './state';
+import { WALLET_THRESHOLDS } from './thresholds';
 
 export { WatchState } from './state';
 
@@ -13,6 +15,11 @@ export interface Env {
   WATCH_STATE: DurableObjectNamespace<WatchState>;
   ROUNDS_ADDRESS: string;
   RPC_URL: string;
+  KEEPER_ADDRESS: string;
+  HOUSE_1_ADDRESS: string;
+  HOUSE_2_ADDRESS: string;
+  RESOLVER_ADDRESS: string;
+  INTERVAL_S: string;
   DATASTREAMS_URL: string;
   DATASTREAMS_API_KEY: string;
   DATASTREAMS_API_SECRET: string;
@@ -22,9 +29,14 @@ export interface Env {
 }
 
 const RUN_BUDGET_MS = 120_000;
-/// 3 RPC calls (roundCount and DURATION, then one Multicall3 read; one call per request since 2026-11-03, it was 2
-/// batches) + 2 reports for each of 4 rounds + Telegram + Healthchecks, with the same 2 spare as before.
-const MAX_REQUESTS = 15;
+
+function address(raw: string | undefined, label: string): Hex {
+  try {
+    return getAddress(required(raw, label));
+  } catch (e) {
+    throw String(e).includes('is not set') ? e : new Error(`${label} is not a valid address`);
+  }
+}
 
 function required(raw: string | undefined, label: string): string {
   const v = raw?.trim();
@@ -46,6 +58,15 @@ export function readEnv(env: Env): WatchConfig {
   } catch (e) {
     throw String(e).includes('is not set') ? e : new Error('ROUNDS_ADDRESS is not a valid address');
   }
+  const intervalS = Number(required(env.INTERVAL_S, 'INTERVAL_S'));
+  if (!Number.isInteger(intervalS) || intervalS <= 0 || intervalS % 60 !== 0) throw new Error('INTERVAL_S must be a positive whole number of minutes');
+  const houses: [Hex, Hex] = [address(env.HOUSE_1_ADDRESS, 'HOUSE_1_ADDRESS'), address(env.HOUSE_2_ADDRESS, 'HOUSE_2_ADDRESS')];
+  const addrOf: Record<string, Hex> = {
+    keeper: address(env.KEEPER_ADDRESS, 'KEEPER_ADDRESS'),
+    'house-1': houses[0],
+    'house-2': houses[1],
+    resolver: address(env.RESOLVER_ADDRESS, 'RESOLVER_ADDRESS'),
+  };
   required(env.TELEGRAM_BOT_TOKEN, 'TELEGRAM_BOT_TOKEN');
   required(env.TELEGRAM_CHAT_ID, 'TELEGRAM_CHAT_ID');
   https(env.HEALTHCHECKS_PING_URL, 'HEALTHCHECKS_PING_URL');
@@ -55,6 +76,9 @@ export function readEnv(env: Env): WatchConfig {
     datastreamsUrl: https(env.DATASTREAMS_URL, 'DATASTREAMS_URL'),
     datastreamsKey: required(env.DATASTREAMS_API_KEY, 'DATASTREAMS_API_KEY'),
     datastreamsSecret: required(env.DATASTREAMS_API_SECRET, 'DATASTREAMS_API_SECRET'),
+    intervalS,
+    houses,
+    wallets: WALLET_THRESHOLDS.map((t) => ({ label: t.label, address: addrOf[t.label], thresholdWei: t.thresholdWei, dailyBurnWei: t.dailyBurnWei })),
   };
 }
 

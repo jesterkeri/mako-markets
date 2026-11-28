@@ -4,5 +4,5 @@
     "noUnusedLocals": false,
     "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["./**/*.ts", "../src/**/*.ts", "../../rounds-delivery/src/**/*.ts"]
+  "include": ["./**/*.ts", "../src/**/*.ts", "../../rounds-delivery/src/**/*.ts", "../../rounds-scheduler/src/plan.ts"]
 }

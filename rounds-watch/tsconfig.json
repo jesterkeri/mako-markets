@@ -16,5 +16,5 @@
     "baseUrl": ".",
     "paths": { "viem": ["node_modules/viem"], "viem/*": ["node_modules/viem/*"] }
   },
-  "include": ["src/**/*", "../rounds-delivery/src/**/*"]
+  "include": ["src/**/*", "../rounds-delivery/src/**/*", "../rounds-scheduler/src/plan.ts"]
 }

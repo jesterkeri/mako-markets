@@ -9,6 +9,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { REFUND_REASON, STATUS, WATCH_ABI } from '../src/abi';
 import { makeNet } from '../src/net';
 import { multicallAnswer } from './multicall-fake';
+import { answerExtra, freshExtras, isExtra, type ExtraWorld } from './extras-fake';
+import { cfg as worldCfg, HOUSE1, HOUSE2 } from './world';
 import { healthchecksAccepted, runWatch, UNSETTLED_ALERT_S, type WatchConfig, type WatchDeps } from '../src/run';
 import { INITIAL_META, type Meta } from '../src/state';
 import fixture from '../../keeper/test/fixtures/fixture-btcusd-1789529160.json';
@@ -17,6 +19,7 @@ const RPC = 'https://rpc.test';
 const DS = 'https://ds.test';
 const SECRET = 'S3CRET-never-print';
 const cfg: WatchConfig = {
+  ...worldCfg,
   roundsAddress: '0x00000000000000000000000000000000000A11CE',
   rpcUrl: RPC,
   datastreamsUrl: DS,
@@ -45,6 +48,7 @@ let w: {
   dsRequests: number;
   rpcItems: number;
   failReads: Set<number>;
+  extras: ExtraWorld;
   /// Healthchecks accepts each ping unless this says otherwise (shifted per ping).
   hcAccept: boolean[];
 };
@@ -98,12 +102,17 @@ const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 }) as typeof fetch;
 
 function readItem(data: Hex): unknown {
+  if (isExtra(data)) {
+    const a = answerExtra(w.extras, data);
+    return a.ok ? { result: a.result } : { error: { code: 3, message: 'execution reverted' } };
+  }
   const { functionName, args } = decodeFunctionData({ abi: WATCH_ABI, data });
   if (functionName === 'roundOf' && w.failReads.has(Number(args![0]))) return { error: { code: 3, message: 'execution reverted' } };
   return { result: answerRead(data) };
 }
 
 function answerRead(data: Hex): Hex {
+  if (isExtra(data)) return (answerExtra(w.extras, data) as { result: Hex }).result;
   const { functionName, args } = decodeFunctionData({ abi: WATCH_ABI, data });
   let result: Hex;
   if (functionName === 'roundCount') result = encodeAbiParameters([{ type: 'uint256' }], [BigInt(w.rounds.length)]);
@@ -143,7 +152,7 @@ const run = () => runWatch(cfg, deps());
 const active = (start: number, up = 1n, down = 1n): R => ({ start, status: STATUS.Active, up, down });
 
 beforeEach(() => {
-  w = { now: 0, rounds: [], missing: new Set(), telegramOk: true, messages: [], pings: [], meta: structuredClone(INITIAL_META), rpcDown: false, dsRequests: 0, rpcItems: 0, failReads: new Set(), hcAccept: [] };
+  w = { now: 0, rounds: [], missing: new Set(), telegramOk: true, messages: [], pings: [], meta: structuredClone(INITIAL_META), rpcDown: false, dsRequests: 0, rpcItems: 0, failReads: new Set(), extras: freshExtras([HOUSE1, HOUSE2]), hcAccept: [] };
 });
 
 const at = (closeTime: number, afterS: number) => (w.now = (closeTime + afterS) * 1000);
@@ -455,13 +464,13 @@ describe('a Healthchecks page that was not accepted is sent again', () => {
 // The public Monad RPC refuses JSON-RPC items beyond 15 a second (measured 2026-09-29), so every multi-read
 // goes through one Multicall3 item.
 describe('reads stay within the public RPC limit', () => {
-  it('reads 80 rounds in one run with at most 3 JSON-RPC items', async () => {
+  it('reads 80 rounds in one run with at most 4 JSON-RPC items (the 4th is the wallet balances and house state)', async () => {
     w.rounds = Array.from({ length: 80 }, () => active(C - 900));
     at(C, 60);
     for (let i = 0; i < 3; i++) {
       w.rpcItems = 0;
       await run();
-      expect(w.rpcItems).toBeLessThanOrEqual(3);
+      expect(w.rpcItems).toBeLessThanOrEqual(4);
       w.now += 300_000;
     }
     expect(w.meta.active).toHaveLength(80);
