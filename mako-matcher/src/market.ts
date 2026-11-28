@@ -13,6 +13,7 @@ import { buildFeed } from './feed';
 import { utcDay } from './settle';
 import { intakeOrder } from './intake';
 import { propose, type Proposal } from './match';
+import { clearSignerQueue, queueSignerAccounts, recheckSigners } from './signers';
 import { parseMarketId } from './routing';
 
 export interface MarketDeps {
@@ -494,6 +495,7 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   if (countOrders(sql) === 0) {
     delMeta(sql, 'log_cursor');
     delMeta(sql, 'refusals_since'); // an empty book has nothing to drop: the next read starts from its own day
+    clearSignerQueue(sql);
     return;
   }
   let cfg: Config;
@@ -516,6 +518,13 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   } catch (err) {
     alertEpisode(sql, deps.now(), alert, 'cancel_sweep_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'error');
   }
+  // Accounts whose order signer changed, queued by the log read above or by an earlier tick: their resting orders are
+  // checked again before anything is matched (plan 6.2). One alert per episode, like every per-tick fault (adversary R35).
+  try {
+    await recheckSigners(sql, chainCtx(state, cfg, deps), alert);
+  } catch (err) {
+    alertEpisode(sql, deps.now(), alert, 'signer_recheck_failed', err instanceof Error ? err.name : 'error');
+  }
   await releaseStaleMarks(state, cfg, deps, alert);
   // Every tick, idle or not, so each market drops a refused account's orders within one tick of the refusal, whether or
   // not it ever proposes that account (Codex MATCHER R6 F1, plan 6.2). Unreadable: kept and alerted; the matching pass
@@ -534,6 +543,7 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
     await state.storage.setAlarm(deps.now() + TICK_MS);
   } else {
     delMeta(sql, 'log_cursor');
+    clearSignerQueue(sql);
   }
 }
 
@@ -618,7 +628,7 @@ async function sweepCancels(state: DurableObjectState, cfg: Config, deps: Market
 }
 
 /// Plan 6.2 "Cancels made on chain": `Cancelled` drops that order, `NonceIncremented` drops every order of that
-/// maker below the new nonce. None of it counts against the maker. The cursor moves only past blocks whose logs
+/// maker below the new nonce, `OrderSignerSet` queues the account for a re-check (signers.ts). None of it counts against the maker. The cursor moves only past blocks whose logs
 /// were read and understood.
 async function readCancels(state: DurableObjectState, cfg: Config, deps: MarketDeps): Promise<void> {
   const sql = state.storage.sql;
@@ -632,10 +642,14 @@ async function readCancels(state: DurableObjectState, cfg: Config, deps: MarketD
     const from = cursor + 1n;
     const to = from + BigInt(LOG_CHUNK_BLOCKS) - 1n < latest ? from + BigInt(LOG_CHUNK_BLOCKS) - 1n : latest;
     const logs = await readLogs(chain, from, to);
+    const signers = new Set<Hex>();
     for (const l of logs) {
       if (l.kind === 'cancelled') cancelOrder(sql, l.orderHash);
-      else deleteBelowNonce(sql, l.account, l.nonce);
+      else if (l.kind === 'nonce') deleteBelowNonce(sql, l.account, l.nonce);
+      else signers.add(l.account);
     }
+    // Queued in the same step as the cursor moves past these blocks: the re-check outlives the cursor (plan 6.2).
+    queueSignerAccounts(sql, signers);
     // An intake booked during the read may have moved the cursor back (or the cursor is gone): that value stands and
     // the next tick reads from it. Writing `to` over it would skip that order's cancels.
     const nowRaw = getMeta(sql, 'log_cursor');

@@ -38,6 +38,11 @@ export const ROLE_CHUNK = 250;
 /// An idle book (a whole pass found nothing and nothing changed) is still searched again at least this often, for
 /// what the book does not show (a refused role lifted on chain).
 export const IDLE_RECHECK_MS = 10 * 60_000;
+/// Plan 6.2 "Cancels made on chain": the accounts an alarm tick re-checks after an `OrderSignerSet` log. One account costs at
+/// most 4 reads (its code, the two slots of the supported-wallet check, one multicall of the exchange's check for every
+/// order of it), so with the tick's other reads (at most 17) an invocation stays under wrangler.toml's `subrequests = 50`.
+/// The rest wait in the queue (meta `signer_pending`) for the next tick.
+export const SIGNER_ACCOUNTS_PER_TICK = 5;
 /// Plan 3.1: MAX_MAKERS.
 export const MAX_MAKERS = 10;
 /// The market Durable Object wakes this often while its book is not empty.

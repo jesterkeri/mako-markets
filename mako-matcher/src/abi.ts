@@ -47,9 +47,11 @@ export const MARKET_STATUS_OPEN = 1;
 
 export type ExchangeLog =
   | { kind: 'cancelled'; orderHash: Hex; maker: Hex; block: bigint }
-  | { kind: 'nonce'; account: Hex; nonce: bigint; block: bigint };
+  | { kind: 'nonce'; account: Hex; nonce: bigint; block: bigint }
+  /// `OrderSignerSet` (plan 4.5): only the account matters; the log's `signer` is never trusted (plan 6.2).
+  | { kind: 'signer'; account: Hex; block: bigint };
 
-/// Decodes the two events the Worker reads (`Cancelled`, `NonceIncremented`). Anything else, or anything that
+/// Decodes the events the Worker reads (`Cancelled`, `NonceIncremented`, `OrderSignerSet`). Anything else, or anything that
 /// does not decode, is null: the caller stops and retries rather than guessing.
 export function decodeExchangeLog(log: { topics: Hex[]; data: Hex; blockNumber: Hex }): ExchangeLog | null {
   try {
@@ -62,6 +64,10 @@ export function decodeExchangeLog(log: { topics: Hex[]; data: Hex; blockNumber: 
     if (ev.eventName === 'NonceIncremented') {
       const a = ev.args as unknown as { account: Hex; nonce: bigint };
       return { kind: 'nonce', account: a.account.toLowerCase() as Hex, nonce: BigInt(a.nonce), block };
+    }
+    if (ev.eventName === 'OrderSignerSet') {
+      const a = ev.args as unknown as { account: Hex };
+      return { kind: 'signer', account: a.account.toLowerCase() as Hex, block };
     }
     return null;
   } catch {

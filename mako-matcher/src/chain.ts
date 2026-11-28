@@ -283,7 +283,7 @@ export async function readRefusedRoles(c: ChainCtx, addrs: Hex[]): Promise<Set<H
   return refused;
 }
 
-/// Reads the cancel and nonce events from `from` to `to` (inclusive) in chunks the RPC accepts. A log that does
+/// Reads the cancel, nonce and order-signer events from `from` to `to` (inclusive) in chunks the RPC accepts. A log that does
 /// not decode stops the read: the cursor must not move past an event that was not understood.
 export async function readLogs(c: ChainCtx, from: bigint, to: bigint): Promise<ExchangeLog[]> {
   const out: ExchangeLog[] = [];
@@ -295,7 +295,7 @@ export async function readLogs(c: ChainCtx, from: bigint, to: bigint): Promise<E
 }
 
 export async function readLogChunk(c: ChainCtx, from: bigint, to: bigint): Promise<ExchangeLog[]> {
-  const topics = EXCHANGE_ABI.filter((e) => e.type === 'event' && (e.name === 'Cancelled' || e.name === 'NonceIncremented')).map((e) => eventTopic(e));
+  const topics = EXCHANGE_ABI.filter((e) => e.type === 'event' && (e.name === 'Cancelled' || e.name === 'NonceIncremented' || e.name === 'OrderSignerSet')).map((e) => eventTopic(e));
   const v = await must(c, 'eth_getLogs', [{ address: c.exchange, fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}`, topics: [topics] }]);
   if (!Array.isArray(v)) throw new ChainError('bad_response', 'eth_getLogs');
   const logs: ExchangeLog[] = [];
