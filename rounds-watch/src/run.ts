@@ -159,6 +159,11 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
 
   // An RPC failure sends no ping: a lasting one is caught by Healthchecks' missing pings, a brief one is not
   // worth an email.
+  // The one exception: low-wallet lines Telegram refused during a failed round read (owner 2026-11-28: a failed
+  // Telegram send still reaches /fail).
+  if (outcome.status === 'rpc-error' && (outcome.extraLines?.length ?? 0) > 0) {
+    await deps.ping('fail', ['mako-rounds-watch', 'ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...outcome.extraLines!].join('\n'));
+  }
   if (outcome.status === 'rpc-error' || outcome.status === 'lease-lost') return outcome;
   if (outcome.status === 'telegram-failed' || outcome.conditions.length > 0) {
     const accepted = await deps.ping('fail', failureBody(outcome));
@@ -474,14 +479,19 @@ function walletDue(cfg: WatchConfig, meta: Meta, extra: ExtraRead | null, nowMs:
 }
 
 /// A failed round read still says a low wallet: the balances are a separate read, and a wallet running dry while the
-/// round reads fail is the 2026-11-17 outage (adversary on 43ffe84). The run stays rpc-error (no ping), so missing pings
-/// still page through Healthchecks; slots are not judged, since the rounds are unread.
+/// round reads fail is the 2026-11-17 outage (adversary on 43ffe84). The run stays rpc-error (no ping, unless Telegram
+/// refused the lines, then /fail carries them), so missing pings still page through Healthchecks; slots are not judged.
 async function walletsOnFail(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: number, failed: WatchOutcome): Promise<WatchOutcome> {
   const extra = await readExtras(deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
   noteHouses(meta.houseSeen, extra, nowS);
   const { due } = walletDue(cfg, meta, extra, nowS * 1000);
-  if (due.length > 0 && (await deps.telegram(['Mako rounds watch', ...due.map((e) => e.line)].join('\n\n')))) for (const e of due) e.said();
-  return failed;
+  if (due.length === 0) return failed;
+  if (await deps.telegram(['Mako rounds watch', ...due.map((e) => e.line)].join('\n\n'))) {
+    for (const e of due) e.said();
+    return failed;
+  }
+  // Telegram refused them: the run stays rpc-error, but these lines still go to Healthchecks /fail (adversary pass 4).
+  return { ...failed, extraLines: due.map((e) => e.line) };
 }
 
 /// Diagnostic (2026-10-13): which read failed and how, without any URL or secret (kinds, HTTP status, JSON-RPC
