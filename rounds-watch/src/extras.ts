@@ -120,22 +120,44 @@ export function slotsToJudge(nowS: number, intervalS: number, since: number): nu
 
 /// Whether the scheduler's own by-design skip rules explain a slot with no round (rounds-scheduler/src/plan.ts: it
 /// books nothing for a slot whose house holds an unfinished round, or while the active-round cap is reached).
-export function explainSkip(slot: number, intervalS: number, houses: readonly [Hex, Hex], x: ExtraRead | null): string {
+/// `startOf` gives a round's start when this run read it: a busy round that starts after the slot was booked after the
+/// slot's deadline, so it cannot be why the slot was skipped (adversary on 43ffe84).
+export function explainSkip(
+  slot: number,
+  intervalS: number,
+  houses: readonly [Hex, Hex],
+  x: ExtraRead | null,
+  startOf: (id: number) => number | undefined = () => undefined,
+): string {
   const h = houseOf(slot, intervalS);
   const active = x?.houseActive[h] ?? null;
   if (x === null || active === null)
     return 'The house state could not be read, so this watch cannot say whether the scheduler\'s by-design skip rules explain it.';
-  if (active !== 0n)
-    return `This MATCHES the scheduler's by-design house-busy skip: house ${h + 1} ${short(houses[h])} holds unfinished round ${active} now, and the scheduler books nothing for a house with an unfinished round. Find out why that round is not finished (the keeper first).`;
-  if (x.activeCount !== null && x.maxActive !== null && x.activeCount >= x.maxActive)
+  if (active !== 0n) {
+    const start = startOf(Number(active));
+    if (start === undefined)
+      return `House ${h + 1} ${short(houses[h])} holds unfinished round ${active} now, but this watch did not read when it starts, so it cannot say whether the scheduler's by-design house-busy skip explains it.`;
+    if (start < slot)
+      return `This MATCHES the scheduler's by-design house-busy skip: house ${h + 1} ${short(houses[h])} holds unfinished round ${active} (started ${iso(start)}), and the scheduler books nothing for a house with an unfinished round. Find out why that round is not finished (the keeper first).`;
+  }
+  if (x.activeCount === null || x.maxActive === null)
+    return `The active-round cap could not be read, so this watch cannot say whether the scheduler's by-design skip rules explain it.`;
+  if (x.activeCount >= x.maxActive)
     return `This MATCHES the scheduler's by-design cap skip: ${x.activeCount} of ${x.maxActive} rounds are active, the contract's cap.`;
-  return `This does NOT match the scheduler's by-design skips as of now: house ${h + 1} ${short(houses[h])} has no unfinished round and the active-round cap is not reached. Check the scheduler Worker: its logs, DRY_RUN, its house key and the house's gas.`;
+  const house = active !== 0n ? `house ${h + 1} ${short(houses[h])} holds only round ${active}, which starts after this slot,` : `house ${h + 1} ${short(houses[h])} has no unfinished round`;
+  return `This does NOT match the scheduler's by-design skips as of now: ${house} and the active-round cap is not reached. Check the scheduler Worker: its logs, DRY_RUN, its house key and the house's gas.`;
 }
 
-export function slotLine(slot: number, intervalS: number, houses: readonly [Hex, Hex], x: ExtraRead | null): string {
+export function slotLine(
+  slot: number,
+  intervalS: number,
+  houses: readonly [Hex, Hex],
+  x: ExtraRead | null,
+  startOf?: (id: number) => number | undefined,
+): string {
   const h = houseOf(slot, intervalS);
   return (
     `Rounds slot ${iso(slot)} has NO round: its booking deadline (${iso(slot - MIN_LEAD_S)}, ${MIN_LEAD_S / 60} min before the start) passed and no round starts then. ` +
-    `It belonged to house ${h + 1}. ${explainSkip(slot, intervalS, houses, x)}`
+    `It belonged to house ${h + 1}. ${explainSkip(slot, intervalS, houses, x, startOf)}`
   );
 }

@@ -237,13 +237,14 @@ describe('missed Rounds slot', () => {
   });
 
   it('says it matches the scheduler by-design skip when the slot house holds an unfinished round', async () => {
-    w.extras.houseActive = [0n, 41n]; // slot S is house 2's
+    w.rounds = [{ start: S - 2 * INTERVAL, status: STATUS.Active, up: 1n, down: 0n }]; // house 2 previous slot, one-sided, never refunded
+    w.extras.houseActive = [0n, 1n]; // slot S is house 2's
     await watching();
     at(deadline + SLOT_GRACE_S);
     await run();
     expect(w.messages[0]).toContain('MATCHES');
     expect(w.messages[0]).toContain('house 2');
-    expect(w.messages[0]).toContain('41');
+    expect(w.messages[0]).toContain('round 1');
   });
 
   it('says it matches the by-design skip when the active-round cap is reached', async () => {
@@ -306,5 +307,28 @@ describe('missed Rounds slot', () => {
     const text = w.messages.join('\n');
     expect(text).toContain(new Date(S * 1000).toISOString().replace('.000Z', 'Z'));
     expect(text).toContain(new Date((S + INTERVAL) * 1000).toISOString().replace('.000Z', 'Z'));
+  });
+});
+
+describe('explainSkip: a busy house whose round this run did not read', () => {
+  it('says it cannot tell, never MATCHES or does NOT match', async () => {
+    const { explainSkip } = await import('../src/extras');
+    const S = 248_547 * INTERVAL;
+    const x = { balances: [], houseActive: [0n, 5n] as [bigint, bigint], activeCount: 1n, maxActive: 10n };
+    const said = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x, () => undefined);
+    expect(said).toContain('cannot say');
+    expect(said).not.toMatch(/MATCHES|does NOT match/);
+  });
+});
+
+describe('explainSkip: an active-round cap that could not be read', () => {
+  it('says it cannot tell, never MATCHES or does NOT match', async () => {
+    const { explainSkip } = await import('../src/extras');
+    const S = 248_547 * INTERVAL;
+    for (const [activeCount, maxActive] of [[null, 10n], [10n, null], [null, null]] as const) {
+      const said = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], { balances: [], houseActive: [0n, 0n], activeCount, maxActive });
+      expect(said).toContain('cannot say');
+      expect(said).not.toMatch(/MATCHES|does NOT match/);
+    }
   });
 });
