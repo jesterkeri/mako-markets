@@ -19,6 +19,11 @@ export function recOf(name: string, domain = 'testnet'): Rec {
   };
 }
 
+/// A registered-signer vector order (T2b, regRevoked, regSwapped) with the owner key's signature over the order hash.
+export function recOfReg(name: string, domain = 'testnet'): Rec {
+  return { ...recOf(name, domain), signature: V.signed[domain][name].registeredSignature as Hex };
+}
+
 export function prop(taker: string, makers: string[], fills?: string[], takerFill?: string, kind: WireProposal['kind'] = 'direct'): WireProposal {
   const f = fills ?? makers.map(() => '100000000');
   return { kind, marketId: '1', taker: recOf(taker), makers: makers.map((m) => recOf(m)), fills: f, takerFill: takerFill ?? f.reduce((a, b) => String(BigInt(a) + BigInt(b))) };

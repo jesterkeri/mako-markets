@@ -21,6 +21,9 @@ export const OP2_KEY = keccak256(new TextEncoder().encode('mako-matcher test ope
 export const OP = privateKeyToAccount(OP_KEY);
 export const OP2 = privateKeyToAccount(OP2_KEY);
 export const GWEI = 10n ** 9n;
+/// `isOwner(address)`, the call the exchange makes on a registered-signer party (plan 4.5). Written out here, not imported
+/// from src/, so the fake node and the settler agree through the contract's selector and not through one constant.
+const IS_OWNER = '0x2f54bf6e';
 
 export type Sim = { revert?: { name: string; args?: unknown[] }; oog?: boolean; extraRan?: Hex[]; /** only this party's check frame runs the extra code */ extraFor?: Hex; noTrace?: boolean; /** the trace shows no signature-check frames */ noFrames?: boolean };
 export interface Sent {
@@ -75,16 +78,27 @@ export class SettleWorld extends World {
   /// Synthesises the trace of the match call: the exchange's own frame, and a check frame for each party that is a contract.
   private matchTrace(d: NonNullable<ReturnType<typeof decodeMatch>>, s: Sim, from: Hex, input: Hex) {
     const parties: OrderTuple[] = [d.taker, ...d.makers];
+    const sigs: Hex[] = [d.takerSig, ...d.makerSigs];
     const calls: unknown[] = [];
-    for (const o of parties) {
+    parties.forEach((o, i) => {
       const code = s.noFrames ? undefined : this.code.get(o.maker.toLowerCase() as Hex);
-      if (!code || code === '0x' || code.startsWith('0xef0100')) continue;
+      if (!code || code === '0x' || code.startsWith('0xef0100')) return;
+      const extras = !s.extraFor || s.extraFor.toLowerCase() === o.maker.toLowerCase() ? (s.extraRan ?? []) : [];
+      // The contract's checker (plan 4.4, 4.5): a 65-byte signature with v 27 or 28 recovers a key, so the exchange
+      // calls the party's `isOwner(address)` (the registered path) and never `isValidSignature`; anything else (the
+      // Safe's v 31 or 32) is checked through `isValidSignature`.
+      const plain = sigs[i].length === 132 && ['1b', '1c'].includes(sigs[i].slice(130, 132).toLowerCase());
+      if (plain) {
+        const inner: unknown[] = extras.map((x) => ({ type: 'CALL', from: SAFE_SINGLETON, to: x, input: '0x' }));
+        calls.push({ type: 'STATICCALL', from: EXCHANGE, to: o.maker, input: `${IS_OWNER}${'00'.repeat(32)}`, calls: [{ type: 'DELEGATECALL', from: o.maker, to: SAFE_SINGLETON, input: IS_OWNER, calls: inner }] });
+        return;
+      }
       const inner: unknown[] = [
         { type: 'CALL', from: o.maker, to: SAFE_4337_MODULE, input: IS_VALID_SIGNATURE, calls: [{ type: 'STATICCALL', from: SAFE_4337_MODULE, to: ECRECOVER, input: '0x' }] },
       ];
-      for (const x of !s.extraFor || s.extraFor.toLowerCase() === o.maker.toLowerCase() ? (s.extraRan ?? []) : []) inner.push({ type: 'CALL', from: SAFE_4337_MODULE, to: x, input: '0x' });
+      for (const x of extras) inner.push({ type: 'CALL', from: SAFE_4337_MODULE, to: x, input: '0x' });
       calls.push({ type: 'STATICCALL', from: EXCHANGE, to: o.maker, input: `${IS_VALID_SIGNATURE}${'00'.repeat(8)}`, calls: [{ type: 'DELEGATECALL', from: o.maker, to: SAFE_SINGLETON, input: IS_VALID_SIGNATURE, calls: inner }] });
-    }
+    });
     const top: Record<string, unknown> = { type: 'CALL', from, to: EXCHANGE, input, gas: '0x1', gasUsed: '0x1', output: '0x', calls };
     if (s.revert) {
       top.error = 'execution reverted';
