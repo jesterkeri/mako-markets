@@ -5,7 +5,7 @@ import { toFunctionSelector, type Hex } from 'viem';
 import { EXCHANGE_ABI } from '../src/abi';
 import { isValidOrderSignature } from '../src/chain';
 import { EXCHANGE, makeFetch, NOW_MS, World } from './fake';
-import { V, vec } from './vectors';
+import { regOwner, regVec, V, vec } from './vectors';
 
 function ctx(w: World) {
   return { net: { fetch: makeFetch(w), now: () => NOW_MS, deadlineAt: NOW_MS + 60_000 }, rpcUrl: 'https://rpc.test/', exchange: EXCHANGE, chainId: 10143 };
@@ -53,5 +53,49 @@ describe('the fake node answers like the contract on the shared vectors', () => 
       // An error's selector is computed the way a function's is, from its name and input types.
       expect(toFunctionSelector({ ...(item as object), type: 'function', stateMutability: 'view', outputs: [] } as unknown as Parameters<typeof toFunctionSelector>[0]), n).toBe(e.selector);
     }
+  });
+
+  // Plan 4.5 and the shared vectors (T2b, regRevoked, regSwapped): the registered signer, as the contract at 2dc34f5 has it.
+  describe('registered order signer (step 1b)', () => {
+    const regWorld = (safe: string, registered: Hex | null, owner: Hex) => {
+      const w = new World();
+      w.addSafe(V.safes[safe].address, owner);
+      if (registered) w.orderSigner.set(V.safes[safe].address.toLowerCase() as Hex, registered);
+      return w;
+    };
+
+    it('T2b: both registered Safes, signing plainly with their owner key, pass', async () => {
+      const w = new World();
+      for (const [safe, name] of [['safeRegTaker', 'regTakerBuy'], ['safeRegMaker', 'regMakerSell']] as const) {
+        w.addSafe(V.safes[safe].address, regOwner(safe));
+        w.orderSigner.set(V.safes[safe].address.toLowerCase() as Hex, regOwner(safe));
+        const v = regVec(name);
+        expect(await isValidOrderSignature(ctx(w), v.order, v.signature), name).toEqual({ kind: 'valid' });
+      }
+    });
+
+    it('regRevoked: after setOrderSigner(0) the same signature is refused', async () => {
+      const w = regWorld('safeRegRevoked', null, regOwner('safeRegRevoked'));
+      const v = regVec('regRevokedMakerSell');
+      expect(await isValidOrderSignature(ctx(w), v.order, v.signature)).toEqual({ kind: 'invalid' });
+    });
+
+    it('regSwapped: the old key is still registered but is no longer an owner, so it is refused', async () => {
+      const w = regWorld('safeRegSwapped', regOwner('safeRegSwapped'), V.keys.safeOwnerStranger.address.toLowerCase() as Hex);
+      const v = regVec('regSwappedMakerSell');
+      expect(await isValidOrderSignature(ctx(w), v.order, v.signature)).toEqual({ kind: 'invalid' });
+    });
+
+    it('a registration of another key refuses a signature that recovers a different key', async () => {
+      const w = regWorld('safeRegMaker', V.keys.safeOwnerStranger.address.toLowerCase() as Hex, regOwner('safeRegMaker'));
+      const v = regVec('regMakerSell');
+      expect(await isValidOrderSignature(ctx(w), v.order, v.signature)).toEqual({ kind: 'invalid' });
+    });
+
+    it('the Safe-form signature of a registered Safe still passes (both forms stay valid)', async () => {
+      const w = regWorld('safeRegMaker', regOwner('safeRegMaker'), regOwner('safeRegMaker'));
+      const v = vec('regMakerSell');
+      expect(await isValidOrderSignature(ctx(w), v.order, v.signature)).toEqual({ kind: 'valid' });
+    });
   });
 });

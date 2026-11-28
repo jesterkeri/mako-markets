@@ -54,13 +54,14 @@ export async function intakeOrder(d: IntakeDeps, rawBody: unknown): Promise<Inta
     // Step 2: the signature. Local recovery with the contract's own step-1 rules first, for every maker; the chain
     // is asked only when that fails, and the endpoint is proven to be the right chain before it is believed.
     const sig = await checkSignature(d, order, hash, signature);
-    if (sig) return sig;
+    if (sig.refusal) return sig.refusal;
     await d.verifyChain();
 
     // The log cursor must start no later than the state this order is judged on (plan 6.2: cancels made on chain).
     // Read for every order, not only when no cursor exists: another intake or the alarm can move or clear the cursor
-    // while this one awaits the chain.
-    const judgedFrom = await blockNumber(d.chain);
+    // while this one awaits the chain. A registered-signer order was judged on the registry too, so its block was read
+    // before that check (`sig.from`): an `OrderSignerSet` after it is then read from the logs.
+    const judgedFrom = sig.from ?? (await blockNumber(d.chain));
 
     // Step 3: one multicall: market, nonce, the order's own state, the maker's cash or shares.
     const chain = await readIntake(d.chain, order, hash);
@@ -115,30 +116,65 @@ export async function intakeOrder(d: IntakeDeps, rawBody: unknown): Promise<Inta
   }
 }
 
-/// Plan 6.2 step 2 and 4.6. Returns a refusal, or null when the signature is acceptable.
-async function checkSignature(d: IntakeDeps, o: OrderTuple, hash: Hex, signature: Hex): Promise<Refusal | null> {
+/// What the signature check found, for one order. `refusal` is set when intake refuses; `view` is set when the verdict
+/// belongs to the exchange's own check (the caller makes it, so a recheck can batch it); `registered` says the signature
+/// recovers a key other than the maker, so the verdict is the registered signer's (plan 4.5), and `from` is then the
+/// block read before that verdict.
+export interface SigPlan {
+  refusal: Refusal | null;
+  view: boolean;
+  registered: boolean;
+  from: bigint | null;
+}
+
+const PLAN = (p: Partial<SigPlan> = {}): SigPlan => ({ refusal: null, view: false, registered: false, from: null, ...p });
+
+/// What intake reads about a maker's account, so a recheck of several orders of one account reads it once.
+export interface WalletMemo {
+  code?: string;
+  supported?: boolean;
+}
+
+/// Plan 6.2 step 2 and 4.6, up to (not including) the exchange's own check. `wantFrom`: read the block number before the
+/// exchange check of a registered-signer signature (intake does; a recheck judges nothing against logs).
+export async function planSignature(d: Pick<IntakeDeps, 'chain' | 'verifyChain'>, o: OrderTuple, hash: Hex, signature: Hex, memo: WalletMemo = {}, wantFrom = false): Promise<SigPlan> {
   const rec = await recoverStrict(hash, signature);
-  if (rec === o.maker) return null; // step 1 of the contract passes: no wallet code will run, whatever code the address holds
+  if (rec === o.maker) return PLAN(); // step 1 of the contract passes: no wallet code will run, whatever code the address holds
 
   // The signature does not recover the maker. A maker with no code, or only a 7702 delegation, must pass step 1:
   // otherwise the contract would go on to run the delegation's code (plan 4.6).
   await d.verifyChain();
-  const code = await getCode(d.chain, o.maker);
-  const kind = classifyCode(code);
-  if (kind === 'none' || kind === 'delegation') return refuse('bad_signature');
+  memo.code ??= await getCode(d.chain, o.maker);
+  const kind = classifyCode(memo.code);
+  if (kind === 'none' || kind === 'delegation') return PLAN({ refusal: refuse('bad_signature') });
 
-  // Other code: only a supported wallet, signing in the Safe's plain form, read with eth_getCode and
-  // eth_getStorageAt and never through the wallet's own functions. C7, before any eth_call.
-  if (!isSafeFormSignature(signature)) return refuse('unsupported_wallet', 400, 'C7');
-  const singleton = await getStorageAt(d.chain, o.maker, `0x${'0'.repeat(64)}`);
-  const handler = await getStorageAt(d.chain, o.maker, FALLBACK_HANDLER_SLOT);
-  if (!isSupportedSafe(code, singleton, handler)) return refuse('unsupported_wallet', 400, 'C7');
+  // Other code: only a supported wallet, read with eth_getCode and eth_getStorageAt and never through the wallet's own
+  // functions. A signature that recovers no key must be the Safe's plain form (v 31 or 32); one that recovers a key
+  // other than the maker is judged by the registered signer alone (plan 4.5): the contract never takes it to EIP-1271.
+  // C7, before any eth_call.
+  if (rec === null && !isSafeFormSignature(signature)) return PLAN({ refusal: refuse('unsupported_wallet', 400, 'C7') });
+  if (memo.supported === undefined) {
+    const singleton = await getStorageAt(d.chain, o.maker, `0x${'0'.repeat(64)}`);
+    const handler = await getStorageAt(d.chain, o.maker, FALLBACK_HANDLER_SLOT);
+    memo.supported = isSupportedSafe(memo.code, singleton, handler);
+  }
+  if (!memo.supported) return PLAN({ refusal: refuse('unsupported_wallet', 400, 'C7') });
 
-  // A supported wallet then goes through the exchange's own check. A failure there is C5: the address has code.
+  const registered = rec !== null;
+  const from = registered && wantFrom ? await blockNumber(d.chain) : null;
+  return PLAN({ view: true, registered, from });
+}
+
+async function checkSignature(d: IntakeDeps, o: OrderTuple, hash: Hex, signature: Hex): Promise<{ refusal: Refusal | null; from: bigint | null }> {
+  const plan = await planSignature(d, o, hash, signature, {}, true);
+  if (plan.refusal || !plan.view) return { refusal: plan.refusal, from: plan.from };
+  // The exchange's own check (the registry and the owner call included), so intake and settlement cannot disagree.
+  // A refusal there is C5 when the address has code and signed the Safe's form; for a registered-signer signature the
+  // key is stale, replaced or no longer an owner, so it is a bad signature (plan 6.2 step 2, r31 d2).
   const v = await isValidOrderSignature(d.chain, o, signature);
-  if (v.kind === 'valid') return null;
-  if (v.kind === 'invalid') return refuse('signature_check_failed', 400, 'C5');
-  if (v.name === 'BadSignatureLength') return refuse('bad_signature');
+  if (v.kind === 'valid') return { refusal: null, from: plan.from };
+  if (v.kind === 'invalid') return { refusal: plan.registered ? refuse('bad_signature') : refuse('signature_check_failed', 400, 'C5'), from: plan.from };
+  if (v.name === 'BadSignatureLength') return { refusal: refuse('bad_signature'), from: plan.from };
   d.alert('signature_view_reverted', v.name);
-  return refuse('chain_read_failed', 503);
+  return { refusal: refuse('chain_read_failed', 503), from: plan.from };
 }
