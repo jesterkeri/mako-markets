@@ -97,6 +97,8 @@ interface RoundView {
   status: number;
   refundReason: number;
   startTime: number;
+  /// When it was booked; absent for a round rebuilt from a stored NoPrice record.
+  openTime?: number;
   closeTime: number;
   twoSided: boolean;
 }
@@ -130,6 +132,7 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     slotAlerted: { ...(m.slotAlerted ?? {}) },
     slotSince: m.slotSince ?? null,
     starts: [...(m.starts ?? [])],
+    opened: [...(m.opened ?? [])],
     houseSeen: [...(m.houseSeen ?? [])],
     slotPending: [...(m.slotPending ?? [])],
     lastStatus: m.lastStatus ?? null,
@@ -232,6 +235,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
         status: Number(r.status),
         refundReason: Number(r.refundReason),
         startTime: start,
+        openTime: Number(r.openTime),
         closeTime: start + duration,
         twoSided: r.upPool > 0n && r.downPool > 0n,
       });
@@ -277,6 +281,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   // booking deadline has passed. Not while the history scan has unread rounds: a missing round is then unproven.
   meta.slotSince ??= nowS;
   meta.starts = [...new Set([...meta.starts, ...rounds.map((r) => r.startTime)])].filter((s) => s >= nowS - STARTS_KEEP_S).sort((a, b) => a - b);
+  meta.opened = [...new Set([...meta.opened, ...rounds.flatMap((r) => (r.openTime === undefined ? [] : [r.openTime]))])].filter((s) => s >= nowS - STARTS_KEEP_S).sort((a, b) => a - b);
   if (meta.historyCursor > count) {
     const known = new Set(meta.starts);
     const candidates = [...new Set([...meta.slotPending.filter((s) => s >= nowS - STARTS_KEEP_S), ...slotsToJudge(nowS, cfg.intervalS, meta.slotSince)])].sort((a, b) => a - b);
@@ -285,7 +290,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
       if (known.has(s) || meta.slotAlerted[String(s)] !== undefined) continue;
       meta.slotPending.push(s);
       extraDue.push({
-        line: slotLine(s, cfg.intervalS, cfg.houses, extra, (id) => rounds.find((r) => r.id === id)?.startTime, meta.houseSeen),
+        line: slotLine(s, cfg.intervalS, cfg.houses, extra, (id) => rounds.find((r) => r.id === id)?.startTime, meta.houseSeen, meta.opened),
         said: () => {
           meta.slotAlerted[String(s)] = nowMs;
           meta.slotPending = meta.slotPending.filter((x) => x !== s);

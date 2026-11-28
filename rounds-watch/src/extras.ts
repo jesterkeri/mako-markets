@@ -107,6 +107,20 @@ export const SCHEDULER_PERIOD_S = 300;
 /// (plan.ts upcomingSlots / too-soon), and it ticks on whole multiples of its period.
 export const lastChance = (slot: number) => Math.floor((slot - MIN_LEAD_S - LEAD_MARGIN_S) / SCHEDULER_PERIOD_S) * SCHEDULER_PERIOD_S;
 
+/// The scheduler run that last decided `slot`. A run that finds its earlier send mined only clears it and plans nothing
+/// (rounds-scheduler/src/index.ts, one booking per run), so when a booking was cleared at the last chance, the run that
+/// sent it decided the slot, and it skipped it (adversary pass 5). `opened` are the bookings' openTimes.
+/// shortcut: takes the send to be mined in its own scheduler period (Monad mines in seconds); a send rebroadcast over
+/// later periods hides earlier non-planning runs, so the judgement could then be made a period or two late.
+export function decidingTick(slot: number, opened: readonly number[]): number {
+  let t = lastChance(slot);
+  for (;;) {
+    const sent = opened.find((o) => Math.floor(o / SCHEDULER_PERIOD_S) * SCHEDULER_PERIOD_S < t && t <= Math.ceil(o / SCHEDULER_PERIOD_S) * SCHEDULER_PERIOD_S);
+    if (sent === undefined) return t;
+    t = Math.floor(sent / SCHEDULER_PERIOD_S) * SCHEDULER_PERIOD_S;
+  }
+}
+
 /// Records this run's view of each house.
 export function noteHouses(seen: HouseSpan[][], x: ExtraRead | null, nowS: number, startOf: (id: number) => number | undefined = () => undefined): void {
   for (const h of [0, 1] as const) {
@@ -124,11 +138,10 @@ export function noteHouses(seen: HouseSpan[][], x: ExtraRead | null, nowS: numbe
   }
 }
 
-/// Whether the house blocked `slot` at the scheduler's last chance to book it (lastChance). A round the house held then
-/// starts before the slot (any later round of that house is booked only after that chance), and a house seen free stays
-/// free until the scheduler books it, which it cannot do for an earlier slot that late.
-export function busyAtLastChance(spans: readonly HouseSpan[], slot: number): 'busy' | 'free' | 'unknown' {
-  const last = lastChance(slot);
+/// Whether the house blocked `slot` at the scheduler run that decided it (`last`, by default its last chance). A round
+/// the house held then starts before the slot (any later round of that house is booked only after that chance), and a
+/// house seen free stays free until the scheduler books it, which it cannot do for an earlier slot that late.
+export function busyAtLastChance(spans: readonly HouseSpan[], slot: number, last = lastChance(slot)): 'busy' | 'free' | 'unknown' {
   if (spans.some((sp) => sp.round !== 0 && sp.start !== null && sp.start < slot && sp.to >= last)) return 'busy';
   const before = spans.filter((sp) => sp.from <= last);
   const p = before[before.length - 1];
@@ -176,6 +189,7 @@ export function explainSkip(
   x: ExtraRead | null,
   startOf: (id: number) => number | undefined = () => undefined,
   seen: readonly (HouseSpan[] | undefined)[] = [],
+  opened: readonly number[] = [],
 ): string {
   const h = houseOf(slot, intervalS);
   const active = x?.houseActive[h] ?? null;
@@ -187,14 +201,14 @@ export function explainSkip(
   // Not explained by what it holds now: what matters is whether it was busy at the scheduler's last chance to book this
   // slot (adversary passes 2 and 3: freed after that chance, the slot is a by-design too-soon skip, even if the house
   // has since been booked for a later slot).
-  const last = lastChance(slot);
-  const then = busyAtLastChance(seen[h] ?? [], slot);
+  const last = decidingTick(slot, opened);
+  const then = busyAtLastChance(seen[h] ?? [], slot, last);
   if (then === 'busy')
-    return `This MATCHES the scheduler's by-design house-busy skip: house ${h + 1} ${short(houses[h])} still held an unfinished round from before this slot at the scheduler's last chance to book it (${iso(last)}); it finished too late. Find out why that round finished late (the keeper first).`;
+    return `This MATCHES the scheduler's by-design house-busy skip: house ${h + 1} ${short(houses[h])} still held an unfinished round from before this slot at the scheduler's last run that could book it (${iso(last)}); it finished too late. Find out why that round finished late (the keeper first).`;
   if (then === 'unknown')
     return active !== 0n && start === undefined
-      ? `House ${h + 1} ${short(houses[h])} holds unfinished round ${active} now, but this watch did not read when it starts, nor see the house free by the scheduler's last chance to book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design house-busy skip explains it.`
-      : `This watch did not see house ${h + 1} ${short(houses[h])} free by the scheduler's last chance to book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design house-busy skip explains it.`;
+      ? `House ${h + 1} ${short(houses[h])} holds unfinished round ${active} now, but this watch did not read when it starts, nor see the house free by the scheduler's last run that could book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design house-busy skip explains it.`
+      : `This watch did not see house ${h + 1} ${short(houses[h])} free by the scheduler's last run that could book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design house-busy skip explains it.`;
   if (x.activeCount === null || x.maxActive === null)
     return `The active-round cap could not be read, so this watch cannot say whether the scheduler's by-design skip rules explain it.`;
   if (x.activeCount >= x.maxActive)
@@ -210,10 +224,11 @@ export function slotLine(
   x: ExtraRead | null,
   startOf?: (id: number) => number | undefined,
   seen?: readonly (HouseSpan[] | undefined)[],
+  opened?: readonly number[],
 ): string {
   const h = houseOf(slot, intervalS);
   return (
     `Rounds slot ${iso(slot)} has NO round: its booking deadline (${iso(slot - MIN_LEAD_S)}, ${MIN_LEAD_S / 60} min before the start) passed and no round starts then. ` +
-    `It belonged to house ${h + 1}. ${explainSkip(slot, intervalS, houses, x, startOf, seen)}`
+    `It belonged to house ${h + 1}. ${explainSkip(slot, intervalS, houses, x, startOf, seen, opened)}`
   );
 }
