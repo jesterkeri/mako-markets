@@ -88,12 +88,18 @@ export async function readExtras(
   };
 }
 
-/// What earlier runs saw of a house: the last time it held an unfinished round, and the first time it was seen free
-/// since then (null when it has not been).
-export interface HouseSeen {
-  busyAt: number | null;
-  freeSince: number | null;
+/// What earlier runs saw of a house, oldest first: one entry per stretch of runs that saw it hold the same round (0 = no
+/// unfinished round), with that round's start when a run read it and the first and last run that saw it.
+export interface HouseSpan {
+  round: number;
+  start: number | null;
+  from: number;
+  to: number;
 }
+/// How long and how many spans are kept per house: enough to judge every slot still in SLOT_LOOKBACK_S (and somewhat
+/// more); a pending slot older than this is said with "cannot say".
+export const HOUSE_HISTORY_S = 12 * 3600;
+export const HOUSE_SPANS = 12;
 
 /// The scheduler's cron period (rounds-scheduler/wrangler.toml `*/5`).
 export const SCHEDULER_PERIOD_S = 300;
@@ -101,16 +107,32 @@ export const SCHEDULER_PERIOD_S = 300;
 /// (plan.ts upcomingSlots / too-soon), and it ticks on whole multiples of its period.
 export const lastChance = (slot: number) => Math.floor((slot - MIN_LEAD_S - LEAD_MARGIN_S) / SCHEDULER_PERIOD_S) * SCHEDULER_PERIOD_S;
 
-/// Records this run's view of each house. Only the scheduler books a house round, and only for a slot still ahead, so a
-/// house seen free stays free until it is booked.
-export function noteHouses(seen: HouseSeen[], x: ExtraRead | null, nowS: number): void {
+/// Records this run's view of each house.
+export function noteHouses(seen: HouseSpan[][], x: ExtraRead | null, nowS: number, startOf: (id: number) => number | undefined = () => undefined): void {
   for (const h of [0, 1] as const) {
     const a = x?.houseActive[h] ?? null;
     if (a === null) continue;
-    seen[h] ??= { busyAt: null, freeSince: null };
-    if (a !== 0n) seen[h] = { busyAt: nowS, freeSince: null };
-    else seen[h].freeSince ??= nowS;
+    const round = Number(a);
+    const start = round === 0 ? null : (startOf(round) ?? null);
+    const spans = (seen[h] ??= []);
+    const last = spans[spans.length - 1];
+    if (last && last.round === round) {
+      last.to = nowS;
+      last.start ??= start;
+    } else spans.push({ round, start, from: nowS, to: nowS });
+    seen[h] = spans.filter((sp) => sp.to >= nowS - HOUSE_HISTORY_S).slice(-HOUSE_SPANS);
   }
+}
+
+/// Whether the house blocked `slot` at the scheduler's last chance to book it (lastChance). A round the house held then
+/// starts before the slot (any later round of that house is booked only after that chance), and a house seen free stays
+/// free until the scheduler books it, which it cannot do for an earlier slot that late.
+export function busyAtLastChance(spans: readonly HouseSpan[], slot: number): 'busy' | 'free' | 'unknown' {
+  const last = lastChance(slot);
+  if (spans.some((sp) => sp.round !== 0 && sp.start !== null && sp.start < slot && sp.to >= last)) return 'busy';
+  const before = spans.filter((sp) => sp.from <= last);
+  const p = before[before.length - 1];
+  return p !== undefined && p.round === 0 ? 'free' : 'unknown';
 }
 
 export const iso = (s: number) => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
@@ -153,27 +175,26 @@ export function explainSkip(
   houses: readonly [Hex, Hex],
   x: ExtraRead | null,
   startOf: (id: number) => number | undefined = () => undefined,
-  seen: readonly (HouseSeen | undefined)[] = [],
+  seen: readonly (HouseSpan[] | undefined)[] = [],
 ): string {
   const h = houseOf(slot, intervalS);
   const active = x?.houseActive[h] ?? null;
   if (x === null || active === null)
     return 'The house state could not be read, so this watch cannot say whether the scheduler\'s by-design skip rules explain it.';
-  if (active !== 0n) {
-    const start = startOf(Number(active));
-    if (start === undefined)
-      return `House ${h + 1} ${short(houses[h])} holds unfinished round ${active} now, but this watch did not read when it starts, so it cannot say whether the scheduler's by-design house-busy skip explains it.`;
-    if (start < slot)
-      return `This MATCHES the scheduler's by-design house-busy skip: house ${h + 1} ${short(houses[h])} holds unfinished round ${active} (started ${iso(start)}), and the scheduler books nothing for a house with an unfinished round. Find out why that round is not finished (the keeper first).`;
-  }
-  // Free (or only holding a later round) now: what matters is whether it was busy at the scheduler's last chance to book
-  // this slot (adversary pass 2 on e80f3b0: a house freed after that chance is a by-design too-soon skip).
+  const start = active !== 0n ? startOf(Number(active)) : undefined;
+  if (start !== undefined && start < slot)
+    return `This MATCHES the scheduler's by-design house-busy skip: house ${h + 1} ${short(houses[h])} holds unfinished round ${active} (started ${iso(start)}), and the scheduler books nothing for a house with an unfinished round. Find out why that round is not finished (the keeper first).`;
+  // Not explained by what it holds now: what matters is whether it was busy at the scheduler's last chance to book this
+  // slot (adversary passes 2 and 3: freed after that chance, the slot is a by-design too-soon skip, even if the house
+  // has since been booked for a later slot).
   const last = lastChance(slot);
-  const s = seen[h];
-  if (active === 0n && s?.busyAt != null && s.busyAt >= last)
-    return `This MATCHES the scheduler's by-design house-busy skip: house ${h + 1} ${short(houses[h])} still held an unfinished round at ${iso(s.busyAt)}, after the scheduler's last chance to book this slot (${iso(last)}); it finished too late. Find out why that round finished late (the keeper first).`;
-  if (active === 0n && !(s?.freeSince != null && s.freeSince <= last))
-    return `House ${h + 1} ${short(houses[h])} is free now, but this watch did not see it free by the scheduler's last chance to book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design house-busy skip explains it.`;
+  const then = busyAtLastChance(seen[h] ?? [], slot);
+  if (then === 'busy')
+    return `This MATCHES the scheduler's by-design house-busy skip: house ${h + 1} ${short(houses[h])} still held an unfinished round from before this slot at the scheduler's last chance to book it (${iso(last)}); it finished too late. Find out why that round finished late (the keeper first).`;
+  if (then === 'unknown')
+    return active !== 0n && start === undefined
+      ? `House ${h + 1} ${short(houses[h])} holds unfinished round ${active} now, but this watch did not read when it starts, nor see the house free by the scheduler's last chance to book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design house-busy skip explains it.`
+      : `This watch did not see house ${h + 1} ${short(houses[h])} free by the scheduler's last chance to book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design house-busy skip explains it.`;
   if (x.activeCount === null || x.maxActive === null)
     return `The active-round cap could not be read, so this watch cannot say whether the scheduler's by-design skip rules explain it.`;
   if (x.activeCount >= x.maxActive)
@@ -188,7 +209,7 @@ export function slotLine(
   houses: readonly [Hex, Hex],
   x: ExtraRead | null,
   startOf?: (id: number) => number | undefined,
-  seen?: readonly (HouseSeen | undefined)[],
+  seen?: readonly (HouseSpan[] | undefined)[],
 ): string {
   const h = houseOf(slot, intervalS);
   return (

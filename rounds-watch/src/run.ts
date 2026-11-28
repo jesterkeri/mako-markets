@@ -131,6 +131,7 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     slotSince: m.slotSince ?? null,
     starts: [...(m.starts ?? [])],
     houseSeen: [...(m.houseSeen ?? [])],
+    slotPending: [...(m.slotPending ?? [])],
     lastStatus: m.lastStatus ?? null,
     lastRunAt: m.lastRunAt ?? null,
   };
@@ -262,7 +263,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   // Wallet balances and the house state: ONE more request. A failed read is carried as null and never read as zero or
   // as "fine": it neither alerts nor clears (below), and the run is not reported ok.
   const extra = await readExtras(deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
-  noteHouses(meta.houseSeen, extra, nowS);
+  noteHouses(meta.houseSeen, extra, nowS, (id) => rounds.find((r) => r.id === id)?.startTime);
   const wallets = walletDue(cfg, meta, extra, nowMs);
   let extrasUnread = wallets.unread;
   const extraDue: { line: string; said: () => void }[] = wallets.due;
@@ -273,9 +274,18 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   meta.starts = [...new Set([...meta.starts, ...rounds.map((r) => r.startTime)])].filter((s) => s >= nowS - STARTS_KEEP_S).sort((a, b) => a - b);
   if (meta.historyCursor > count) {
     const known = new Set(meta.starts);
-    for (const s of slotsToJudge(nowS, cfg.intervalS, meta.slotSince)) {
+    const candidates = [...new Set([...meta.slotPending.filter((s) => s >= nowS - STARTS_KEEP_S), ...slotsToJudge(nowS, cfg.intervalS, meta.slotSince)])].sort((a, b) => a - b);
+    meta.slotPending = [];
+    for (const s of candidates) {
       if (known.has(s) || meta.slotAlerted[String(s)] !== undefined) continue;
-      extraDue.push({ line: slotLine(s, cfg.intervalS, cfg.houses, extra, (id) => rounds.find((r) => r.id === id)?.startTime, meta.houseSeen), said: () => (meta.slotAlerted[String(s)] = nowMs) });
+      meta.slotPending.push(s);
+      extraDue.push({
+        line: slotLine(s, cfg.intervalS, cfg.houses, extra, (id) => rounds.find((r) => r.id === id)?.startTime, meta.houseSeen),
+        said: () => {
+          meta.slotAlerted[String(s)] = nowMs;
+          meta.slotPending = meta.slotPending.filter((x) => x !== s);
+        },
+      });
     }
   }
   for (const k of Object.keys(meta.slotAlerted)) if (Number(k) < nowS - STARTS_KEEP_S) delete meta.slotAlerted[k];

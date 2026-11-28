@@ -53,8 +53,11 @@ export interface Meta {
   slotSince: number | null;
   /// Start times of rounds already read, the last 2 days: a finished round still covers its slot.
   starts: number[];
-  /// Per house (index 0, 1): the last run that saw it hold an unfinished round, and the first run since that saw it free.
-  houseSeen: { busyAt: number | null; freeSince: number | null }[];
+  /// Per house (index 0, 1): what earlier runs saw it hold, as spans (extras.ts HouseSpan), the last 12 hours.
+  houseSeen: { round: number; start: number | null; from: number; to: number }[][];
+  /// Slots found with no round whose alert Telegram has not confirmed yet: said every run until it is, for up to 2 days,
+  /// even once they are older than the 6-hour look-back for new slots (adversary pass 3).
+  slotPending: number[];
   lastStatus: string | null;
   lastRunAt: number | null;
 }
@@ -72,6 +75,7 @@ export const INITIAL_META: Meta = {
   slotSince: null,
   starts: [],
   houseSeen: [],
+  slotPending: [],
   lastStatus: null,
   lastRunAt: null,
 };
