@@ -68,6 +68,9 @@ export function topRevert(top: CallFrame): RevertInfo | null {
 export const ECRECOVER: Hex = '0x0000000000000000000000000000000000000001';
 /// `isValidSignature(bytes32,bytes)`, the call the exchange makes on a contract party (plan 4.2).
 export const IS_VALID_SIGNATURE = '0x1626ba7e';
+/// `isOwner(address)`, the call the exchange makes on a party whose signature recovers its registered order signer
+/// (plan 4.5, step 1b): that party's check frame, in place of `isValidSignature`.
+export const IS_OWNER = '0x2f54bf6e';
 
 export interface CheckFrame {
   party: Hex;
@@ -80,13 +83,13 @@ function walk(f: CallFrame, visit: (f: CallFrame) => void) {
   for (const c of f.calls) walk(c, visit);
 }
 
-/// The frame the exchange itself calls on each given party's address to check its signature, with every address
-/// that ran code inside it. A party with no such frame is absent from the result.
+/// The frame the exchange itself calls on each given party's address to check its signature (`isValidSignature`, or
+/// `isOwner` on the registered path, plan 4.5, 6.2 rule 2), with every address that ran code inside it. A party with no such frame is absent from the result.
 export function checkFrames(top: CallFrame, exchange: Hex, parties: Hex[]): Map<Hex, CheckFrame[]> {
   const ex = exchange.toLowerCase();
   const out = new Map<Hex, CheckFrame[]>();
   walk(top, (f) => {
-    if (f.from !== ex || f.to === null || !f.input.startsWith(IS_VALID_SIGNATURE)) return;
+    if (f.from !== ex || f.to === null || !(f.input.startsWith(IS_VALID_SIGNATURE) || f.input.startsWith(IS_OWNER))) return;
     const party = parties.find((p) => p.toLowerCase() === f.to);
     if (!party) return;
     const ran = new Set<Hex>();
