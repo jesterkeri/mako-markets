@@ -27,7 +27,7 @@ import {
   type ChainCtx,
   type Receipt,
 } from './chain';
-import { DAY_EDGE_SLACK_MS } from './config';
+import { DAY_EDGE_SLACK_MS, MIN_RESTING_SIZE } from './config';
 import { decodeMatch, encodeMatch, parseProposal, toTuple, type Rec, type WireProposal } from './encode';
 import { orderHash, recoverStrict } from './order';
 import type { Outcome } from './outcome';
@@ -105,6 +105,9 @@ function without(p: WireProposal, hash: Hex): WireProposal | null {
   const i = p.makers.findIndex((m) => m.hash === hash);
   if (i < 0) return p;
   if (p.kind !== 'direct' || p.makers.length === 1) return null;
+  // The taker gets the dropped fill back. Under MIN_RESTING_SIZE that can leave it 1 to 9 shares (plan 2), and the wire
+  // does not say what the taker held before, so such a match is abandoned and the market re-matches it (adversary R24).
+  if (BigInt(p.fills[i]) < MIN_RESTING_SIZE) return null;
   const takerFill = BigInt(p.takerFill) - BigInt(p.fills[i]);
   if (takerFill <= 0n) return null;
   return { ...p, makers: p.makers.filter((_, j) => j !== i), fills: p.fills.filter((_, j) => j !== i), takerFill: takerFill.toString() };
