@@ -6,13 +6,16 @@
 //   pnpm test:integration        (skips, saying why, when anvil or the checkout is missing; CI does not run it)
 //
 // Every key is derived from a public label and controls nothing.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createPublicClient, createWalletClient, defineChain, http, keccak256, type Hex } from 'viem';
+import { createPublicClient, createWalletClient, defineChain, encodeFunctionData, http, keccak256, parseAbi, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { EXCHANGE_ABI, type OrderTuple } from '../src/abi';
-import { rpc } from '../src/chain';
+import { isValidOrderSignature, rpc } from '../src/chain';
+import { planSignature } from '../src/intake';
+import vectors from '../data/order-abi.json';
+import { SAFE_FACTORY, SAFE_SINGLETON } from '../src/wallets';
 import type { Rec, WireProposal } from '../src/encode';
 import { ORDER_TYPES, orderHash } from '../src/order';
 import type { Outcome } from '../src/outcome';
@@ -189,5 +192,141 @@ describe.skipIf(reason !== null)('the settler against a real node (anvil, Monad 
     expect(afterSend).toContain('debug_traceTransaction');
     expect(afterSend).not.toContain('eth_call');
     expect(afterSend).not.toContain('debug_traceCall');
+  });
+
+  // ---- the registered order signer (plan 4.5) against the real exchange (2dc34f5) and the real Safe v1.4.1 code ----
+  // The Safe singleton, factory and Safe4337Module code of the shared vectors are put at their real addresses, the
+  // vectors' own Safes (same initializers, so same addresses) are created by the real factory, and every registration,
+  // revocation and owner swap is the Safe's own execTransaction sent by its owner, as in mako-contracts' Vectors.t.sol.
+  const V = vectors as unknown as {
+    keys: Record<string, { privateKey: Hex; address: Hex }>;
+    safes: Record<string, { address: Hex; ownerAddress: Hex; initializer: Hex; saltNonce: string; owner: string }>;
+  };
+  const SAFE_ABI = parseAbi([
+    'function execTransaction(address to, uint256 value, bytes data, uint8 operation, uint256 safeTxGas, uint256 baseGas, uint256 gasPrice, address gasToken, address refundReceiver, bytes signatures) returns (bool)',
+    'function swapOwner(address prevOwner, address oldOwner, address newOwner)',
+    'function isOwner(address owner) view returns (bool)',
+  ]);
+  const FACTORY_ABI = parseAbi(['function createProxyWithNonce(address singleton, bytes initializer, uint256 saltNonce) returns (address)']);
+  const ZERO: Hex = `0x${'00'.repeat(20)}`;
+  const regKey = (name: string) => privateKeyToAccount(V.keys[V.safes[name].owner].privateKey);
+  let safesReady: Promise<void> | null = null;
+
+  const safeExec = async (safe: string, to: Hex, data: Hex) => {
+    const owner = regKey(safe);
+    const sig = `0x${owner.address.slice(2).toLowerCase().padStart(64, '0')}${'00'.repeat(32)}01` as Hex;
+    const h = await wallet(owner).writeContract({ address: V.safes[safe].address, abi: SAFE_ABI, functionName: 'execTransaction', args: [to, 0n, data, 0, 0n, 0n, 0n, ZERO, ZERO, sig] } as never);
+    const r = await pub.waitForTransactionReceipt({ hash: h });
+    if (r.status !== 'success') throw new Error(`the Safe's own transaction reverted (${safe})`);
+  };
+  const exch = (functionName: string, args: unknown[]) => encodeFunctionData({ abi: EXCHANGE_ABI as never, functionName, args } as never);
+
+  function installSafes(): Promise<void> {
+    safesReady ??= (async () => {
+      const dir = findContracts()!;
+      const hexFile = (f: string) => `0x${readFileSync(join(dir, 'test/vectors/safe-v1.4.1', f), 'utf8').trim().replace(/^0x/, '')}`;
+      for (const [at, f] of [[SAFE_SINGLETON, 'Safe.hex'], [SAFE_FACTORY, 'SafeProxyFactory.hex'], ['0x75cf11467937ce3F2f357CE24ffc3DBF8fD5c226', 'Safe4337Module.hex']] as const) {
+        if (!existsSync(join(dir, 'test/vectors/safe-v1.4.1', f))) throw new Error(`${f} is missing from the checkout`);
+        await jsonRpc(anvil.url, 'anvil_setCode', [at, hexFile(f)]);
+      }
+      const mock = art('TokenMocks.sol/MockUSDC.json');
+      for (const name of ['safeRegTaker', 'safeRegMaker', 'safeRegRevoked', 'safeRegSwapped']) {
+        const owner = regKey(name);
+        await jsonRpc(anvil.url, 'anvil_setBalance', [owner.address, `0x${(10n ** 22n).toString(16)}`]);
+        const h = await wallet(owner).writeContract({ address: SAFE_FACTORY, abi: FACTORY_ABI, functionName: 'createProxyWithNonce', args: [SAFE_SINGLETON, V.safes[name].initializer, BigInt(V.safes[name].saltNonce)] } as never);
+        await pub.waitForTransactionReceipt({ hash: h });
+        const code = await pub.getCode({ address: V.safes[name].address });
+        if (!code || code === '0x') throw new Error(`the real factory did not create ${name} at the vector's address`);
+        const ownerOk = (await pub.readContract({ address: V.safes[name].address, abi: SAFE_ABI, functionName: 'isOwner', args: [owner.address] } as never)) as boolean;
+        if (!ownerOk) throw new Error(`${name} does not list its owner`);
+        await safeExec(name, exchange, exch('setOrderSigner', [owner.address]));
+        // cash for a buy, and shares for a sell, in the exchange under the Safe's own account
+        const send = async (hash: Hex) => pub.waitForTransactionReceipt({ hash });
+        await send(await wallet(ADMIN).writeContract({ address: usdc, abi: usdcAbi, functionName: 'mint', args: [V.safes[name].address, 1000n * SHARE] } as never));
+        await safeExec(name, usdc, encodeFunctionData({ abi: usdcAbi as never, functionName: 'approve', args: [exchange, 1000n * SHARE] } as never));
+        await safeExec(name, exchange, exch('deposit', [1000n * SHARE]));
+        await safeExec(name, exchange, exch('mintSets', [1n, 100n * SHARE]));
+      }
+    })();
+    return safesReady;
+  }
+
+  /// An order whose maker is a vector Safe and which the Safe's owner key signed over the order hash itself (the registered form).
+  async function regOrder(safe: string, over: Partial<OrderTuple>): Promise<Rec> {
+    const now = Number((await pub.getBlock()).timestamp);
+    const maker = V.safes[safe].address.toLowerCase() as Hex;
+    const o: OrderTuple = { salt: BigInt(Math.floor(Math.random() * 1e9)), maker, marketId: 1n, option: 0, isBuy: true, price: 60, size: 20n * SHARE, expiration: BigInt(now + 3600), nonce: 0n, ...over };
+    const signature = await regKey(safe).signTypedData({ domain: { name: 'Mako Market Exchange', version: '1', chainId: CHAIN_ID, verifyingContract: exchange }, types: ORDER_TYPES, primaryType: 'Order', message: o });
+    return {
+      hash: orderHash(o, { chainId: CHAIN_ID, exchange }),
+      signature,
+      bookedAt: Date.now(),
+      order: { salt: o.salt.toString(), maker, marketId: '1', option: o.option, isBuy: o.isBuy, price: o.price, size: o.size.toString(), expiration: o.expiration.toString(), nonce: '0' },
+    };
+  }
+  const tupleOf = (r: Rec): OrderTuple => ({ salt: BigInt(r.order.salt), maker: r.order.maker, marketId: BigInt(r.order.marketId), option: r.order.option, isBuy: r.order.isBuy, price: r.order.price, size: BigInt(r.order.size), expiration: BigInt(r.order.expiration), nonce: BigInt(r.order.nonce) });
+
+  it('a registered-signer match between two real Safes settles: the settler finds each isOwner check frame in the real trace', async () => {
+    await installSafes();
+    const sql = fresh();
+    const { s, outcomes, alerts } = settler(sql);
+    const sell = await regOrder('safeRegMaker', { isBuy: false, price: 55 });
+    const buy = await regOrder('safeRegTaker', { isBuy: true, price: 60 });
+    const posOf = async (safe: string) => (await pub.readContract({ address: exchange, abi: EXCHANGE_ABI as never, functionName: 'positionOf', args: [1n, 0, V.safes[safe].address] } as never)) as bigint;
+    const before = await posOf('safeRegTaker');
+    expect(await s.submit(direct(buy, sell))).toEqual({ accepted: true });
+    for (let i = 0; i < 6 && outcomes.length === 0; i++) await s.run();
+    expect(alerts).not.toContain('check_frame_missing');
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0].dropped ?? []).toEqual([]);
+    expect(outcomes[0].applied).toEqual([{ hash: buy.hash, fill: '20000000' }, { hash: sell.hash, fill: '20000000' }]);
+    expect(await posOf('safeRegTaker')).toBe(before + 20n * SHARE);
+    expect(q(sql, 'SELECT n FROM failures')).toEqual([]);
+  });
+
+  describe('the exchange\'s own check, which intake and the tick call, on the real chain', () => {
+    const view = async (r: Rec, signature = r.signature) => {
+      const chain = { net: { fetch: ((i: RequestInfo | URL, x?: RequestInit) => fetch(i, x)) as typeof fetch, now: () => Date.now(), deadlineAt: Number.MAX_SAFE_INTEGER }, rpcUrl: anvil.url, exchange, chainId: CHAIN_ID };
+      const plan = await planSignature({ chain, verifyChain: async () => undefined }, tupleOf(r), r.hash, signature);
+      const v = plan.view ? await isValidOrderSignature(chain, tupleOf(r), signature) : null;
+      return { plan, v };
+    };
+
+    it('T2b: a registered owner key passes intake\'s plan and the exchange\'s check', async () => {
+      await installSafes();
+      const r = await regOrder('safeRegMaker', { isBuy: false });
+      const { plan, v } = await view(r);
+      expect(plan).toMatchObject({ refusal: null, view: true, registered: true });
+      expect(v).toEqual({ kind: 'valid' });
+    });
+
+    it('regRevoked: after the Safe calls setOrderSigner(0) the same signature is refused', async () => {
+      await installSafes();
+      const r = await regOrder('safeRegRevoked', { isBuy: false });
+      expect((await view(r)).v).toEqual({ kind: 'valid' });
+      await safeExec('safeRegRevoked', exchange, exch('setOrderSigner', [ZERO]));
+      expect((await view(r)).v).toEqual({ kind: 'invalid' });
+    });
+
+    it('regSwapped: the old key stays registered but stops being an owner after swapOwner: refused', async () => {
+      await installSafes();
+      const r = await regOrder('safeRegSwapped', { isBuy: false });
+      expect((await view(r)).v).toEqual({ kind: 'valid' });
+      const stranger = privateKeyToAccount(V.keys.safeOwnerStranger.privateKey).address;
+      await safeExec('safeRegSwapped', V.safes.safeRegSwapped.address, encodeFunctionData({ abi: SAFE_ABI, functionName: 'swapOwner', args: ['0x0000000000000000000000000000000000000001', regKey('safeRegSwapped').address, stranger] }));
+      expect((await view(r)).v).toEqual({ kind: 'invalid' });
+    });
+
+    it('a high-s twin of a registered signature: intake refuses it locally, and the real contract refuses it too', async () => {
+      await installSafes();
+      const r = await regOrder('safeRegMaker', { isBuy: false });
+      const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+      const s2 = BigInt(`0x${r.signature.slice(66, 130)}`);
+      const v2 = parseInt(r.signature.slice(130, 132), 16);
+      const twin = `0x${r.signature.slice(2, 66)}${(N - s2).toString(16).padStart(64, '0')}${v2 === 27 ? '1c' : '1b'}` as Hex;
+      const chain = { net: { fetch: ((i: RequestInfo | URL, x?: RequestInit) => fetch(i, x)) as typeof fetch, now: () => Date.now(), deadlineAt: Number.MAX_SAFE_INTEGER }, rpcUrl: anvil.url, exchange, chainId: CHAIN_ID };
+      expect((await view(r, twin)).plan.refusal).toMatchObject({ code: 'unsupported_wallet' });
+      expect(await isValidOrderSignature(chain, tupleOf(r), twin)).toEqual({ kind: 'invalid' });
+    });
   });
 });
