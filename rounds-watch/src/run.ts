@@ -267,7 +267,8 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
       delete meta.walletAlerted[wl.label];
       return;
     }
-    conditions.push(`${wl.label} balance below its threshold`);
+    // Telegram only (owner, 2026-11-28): not a Healthchecks condition, so a wallet low for days does not hold the dead-man
+    // check down; a failed Telegram send still reaches Healthchecks /fail with this line in the body.
     const last = meta.walletAlerted[wl.label];
     if (last === undefined || nowMs - last >= BALANCE_REPEAT_MS) extraDue.push({ line: balanceLine(wl, b), said: () => (meta.walletAlerted[wl.label] = nowMs) });
   });

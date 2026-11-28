@@ -27,13 +27,13 @@ describe('low wallet balance', () => {
   it('says a wallet below its threshold once, naming it and its balance', async () => {
     w.extras.balances[KEEPER.toLowerCase()] = 2n * MON; // threshold 3
     const o = await run();
-    expect(o.status).toBe('alerting');
-    expect(o.conditions).toEqual(['keeper balance below its threshold']);
+    expect(o.status).toBe('quiet');
+    expect(o.conditions).toEqual([]);
     expect(w.messages).toHaveLength(1);
     expect(w.messages[0]).toContain('keeper');
     expect(w.messages[0]).toContain('2.0000 MON');
     expect(w.messages[0]).toContain('3.0000 MON');
-    expect(w.pings.at(-1)?.kind).toBe('fail'); // the independent channel carries it while it lasts
+    expect(w.pings.at(-1)?.kind).toBe('ok'); // Telegram only: a low wallet does not hold the dead-man check down
     w.now += 300_000;
     await run();
     expect(w.messages).toHaveLength(1);
@@ -108,11 +108,12 @@ describe('low wallet balance', () => {
     w.extras.balances[KEEPER.toLowerCase()] = MON;
     await run();
     expect(w.messages).toHaveLength(1);
+    const before = w.pings.length;
     w.extras.down = true;
     w.extras.balances[KEEPER.toLowerCase()] = 50n * MON; // topped up, but this run cannot see it
     w.now += 300_000;
     await run();
-    expect(w.pings.filter((p) => p.kind === 'ok')).toEqual([]);
+    expect(w.pings.slice(before).filter((p) => p.kind === 'ok')).toEqual([]);
     expect(Object.keys(w.meta.walletAlerted)).toEqual(['keeper']);
   });
 
