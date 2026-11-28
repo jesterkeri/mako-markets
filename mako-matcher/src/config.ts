@@ -97,7 +97,7 @@ export const DAY_EDGE_SLACK_MS = 60_000;
 /// that set it never reached the settler). The hand-off itself is one subrequest; this is far above it.
 export const STALE_MARK_MS = 120_000;
 
-/// How long a refused_drops or filled_orders row is kept for an intake request still running (Codex MATCHER R8 F2/F3,
+/// How long a refused_drops or order_fills row is kept for an intake request still running (Codex MATCHER R8 F2/F3,
 /// adversary R27). Requests end far
 /// sooner (REQUEST_BUDGET_MS of chain reads plus one hand-off); the tick prunes older rows.
 export const REFUSED_DROP_KEEP_MS = 10 * 60_000;

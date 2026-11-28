@@ -87,12 +87,15 @@ export async function intakeOrder(d: IntakeDeps, rawBody: unknown): Promise<Inta
     if (order.expiration <= BigInt(Math.floor(d.now() / 1000))) return refuse('expired');
     const live = allOrders(d.sql).filter((o) => o.expiration > BigInt(nowS));
     if (live.some((o) => o.hash === hash) || getOrder(d.sql, hash)) return refuse('duplicate_order');
-    // filled whole by an outcome while this request awaited: its chain read above is older than that fill (adversary R27)
-    if (d.sql.exec(`SELECT 1 FROM filled_orders WHERE hash = ?`, hash).toArray().length > 0) return refuse('order_filled');
+    // filled by an outcome while this request awaited: its chain read above is older than that fill (adversary R27, R28)
+    const known = d.sql.exec<{ filled: string }>(`SELECT filled FROM order_fills WHERE hash = ?`, hash).toArray()[0];
+    const filled = known && BigInt(known.filled) > chain.filled ? BigInt(known.filled) : chain.filled;
+    if (filled >= order.size) return refuse('order_filled');
+    if (order.size - filled < MIN_RESTING_SIZE) return refuse('size_below_minimum');
     if (live.filter((o) => o.maker === order.maker).length >= MAX_OPEN_ORDERS) return refuse('too_many_orders');
     // Codex MATCHER R3 F2: a market-wide cap, so the matcher's work per search and per tick has a bound.
     if (live.length >= MAX_BOOK_ORDERS) return refuse('book_full', 409);
-    const remaining = order.size - chain.filled;
+    const remaining = order.size - filled;
     const res = reservations(live, order.maker, order.option);
     if (order.isBuy) {
       const need = buyCost(remaining, order.price, chain.fee, order.size);
@@ -100,7 +103,7 @@ export async function intakeOrder(d: IntakeDeps, rawBody: unknown): Promise<Inta
     } else if (chain.balance < res.shares + remaining) {
       return refuse('insufficient_shares');
     }
-    insertOrder(d.sql, order, hash, signature, chain.fee, chain.filled, d.now());
+    insertOrder(d.sql, order, hash, signature, chain.fee, filled, d.now());
     // The option count never changes after creation; the matcher needs it for set matches.
     setMeta(d.sql, 'n_options', String(chain.market.nOptions));
     // Moved back, never forward: re-reading a block's cancels is harmless (a cancelled hash is refused at intake, and a

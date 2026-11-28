@@ -31,10 +31,11 @@ export const SCHEMA = [
   // Bookings removed because their account is excluded, by `seq` (one booking; never reused). Intake answers from it
   // whenever and however the removal happened while it ran (Codex MATCHER R8 F2, F3); pruned by age in the tick.
   `CREATE TABLE IF NOT EXISTS refused_drops (seq INTEGER PRIMARY KEY, at INTEGER NOT NULL)`,
-  // Orders an outcome filled whole (their row is deleted), by hash: an intake of the same signed order that read the
-  // chain before that fill settled must not book it again with the old fill (adversary R27). Pruned by age in the tick;
-  // an intake that starts later reads the fill from the chain.
-  `CREATE TABLE IF NOT EXISTS filled_orders (hash TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
+  // Each order's total fill as outcomes last reported it, by hash: an intake of the same signed order that read the
+  // chain before that fill settled books it with this fill, or refuses it when filled whole, never with the old fill
+  // (adversary R27: a whole fill; R28: a part fill whose booking was then removed). Pruned by age in the tick; an intake
+  // that starts later reads the fill from the chain.
+  `CREATE TABLE IF NOT EXISTS order_fills (hash TEXT PRIMARY KEY, filled TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS outcomes_seen (id TEXT PRIMARY KEY)`,
   `CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, code TEXT NOT NULL, detail TEXT NOT NULL)`,
 ];
@@ -242,10 +243,9 @@ export function applyFill(sql: SqlStorage, hash: Hex, fill: bigint, now: number)
   const o = getOrder(sql, hash);
   if (!o) return;
   const filled = o.filled + fill;
-  if (filled >= o.size) {
-    sql.exec(`DELETE FROM orders WHERE hash = ?`, hash);
-    sql.exec(`INSERT OR REPLACE INTO filled_orders (hash, at) VALUES (?, ?)`, hash, now);
-  } else sql.exec(`UPDATE orders SET filled = ? WHERE hash = ?`, filled.toString(), hash);
+  sql.exec(`INSERT OR REPLACE INTO order_fills (hash, filled, at) VALUES (?, ?, ?)`, hash, filled.toString(), now);
+  if (filled >= o.size) sql.exec(`DELETE FROM orders WHERE hash = ?`, hash);
+  else sql.exec(`UPDATE orders SET filled = ? WHERE hash = ?`, filled.toString(), hash);
 }
 
 /// Plan 6.2: an account refused for a UTC day has the orders it had booked by the end of that day dropped as refused,

@@ -97,23 +97,40 @@ describe('the alarm tick has a bound and a full pass rotates', () => {
     expect(skipped).toBeLessThan(worst);
   });
 
-  it('no fixed prefix: the only crossing pair is the OLDEST, and a new order lands every tick; the pair is still handed over within one rotation', async () => {
-    // the pair first (oldest seqs): a resting ask at 60, then a bid at 70 on option 0 (as if its match had been
-    // blocked when it arrived), then 998 heavy orders that never cross (all bids at 55 or less)
-    await book([{ option: 0, isBuy: false, price: 60, size: 20n * SH }, { option: 0, isBuy: true, price: 70, size: 20n * SH }], 10);
+  it('no fixed prefix: the only crossing pair is the NEWEST (walked last, oldest first), and a new order lands every tick; the pair is still handed over within one rotation', async () => {
+    // Takers are walked oldest first (adversary R28), so the far end of a rotation is the newest order: 998 heavy
+    // orders that never cross (all bids at 55 or less), then the pair (newest seqs): a resting ask at 60, then a bid at
+    // 70 on option 0 (as if its match had been blocked when it arrived)
     await book(heavyBook(MAX_BOOK_ORDERS - 2), 10);
+    await book([{ option: 0, isBuy: false, price: 60, size: 20n * SH }, { option: 0, isBuy: true, price: 70, size: 20n * SH }], 10);
     const limit = MAX_BOOK_ORDERS + 2; // at least one taker per tick
     let handed = -1;
     for (let i = 0; i < limit && handed < 0; i++) {
       await h.tick();
       if (h.settled.length > 0) handed = i;
-      // the book changes every tick (an order out, a new one in), so no rotation is ever clean
-      await h.sql(`DELETE FROM orders WHERE seq = (SELECT MAX(seq) FROM orders)`);
+      // the book changes every tick (the oldest order out, a new one in, newer than the pair), so no rotation is clean
+      await h.sql(`DELETE FROM orders WHERE seq = (SELECT MIN(seq) FROM orders)`);
       await book(deadBook(1), 10);
     }
-    console.log(`heavy book: the oldest pair handed over at tick ${handed + 1}`);
+    console.log(`heavy book: the newest pair handed over at tick ${handed + 1}`);
     expect(handed, 'the budget split the rotation over more than one tick').toBeGreaterThan(0);
     expect(handed, `handed over by tick ${limit}`).toBeGreaterThanOrEqual(0);
+  }, 120_000); // hundreds of work-bounded ticks on the heaviest book: about 30 s in this harness
+});
+
+describe('the tick cursor is the first taker tried next (oldest first, adversary R28)', () => {
+  it('a rotation stopped at a taker resumes with that taker: the crossing bid at the cursor is handed off in that tick', async () => {
+    await book(deadBook(5), 10);
+    await book([{ option: 0, isBuy: false, price: 60, size: 20n * SH }, { option: 0, isBuy: true, price: 70, size: 20n * SH }], 10);
+    await book(deadBook(5), 10); // newer than the pair, after the cursor
+    const bid = (await h.sql<{ seq: number }>(`SELECT seq FROM orders WHERE price = 70`))[0].seq;
+    await runInDurableObject(h.stub, (_i, state) => {
+      setMeta(state.storage.sql, 'tick_cursor', String(bid));
+      setMeta(state.storage.sql, 'rot_fp', 'x'); // a rotation in progress
+      setMeta(state.storage.sql, 'rot_clean', '0');
+    });
+    await h.tick();
+    expect(h.settled, 'the taker at the cursor is tried first').toHaveLength(1);
   });
 });
 

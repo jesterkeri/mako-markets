@@ -3,7 +3,7 @@
 // maker is refused costs 1 multicall + 1 refusal read per party per round (MAX_PARTY_CHECK_ROUNDS = 5 rounds, up to 10
 // makers each), and "at least one taker per tick" means the budget never stops it. So one tick on a legal book issues
 // far more reads than the invocation may make, and in production the 51st read throws, the pass fails closed with the
-// cursor unmoved (`resumeBelow: null`), and the same newest orders are retried every tick.
+// cursor unmoved (`resumeAt: null`), and the same orders are retried every tick.
 // Since Codex MATCHER R4 F1 a pass reads every maker at once (roles in multicalls of ROLE_CHUNK, the settler's list in
 // one read), so these scenarios now cost a few reads; the tests keep the limit and the hand-over.
 import { beforeEach, describe, expect, it } from 'vitest';

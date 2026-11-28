@@ -272,13 +272,13 @@ function serialize(p: Proposal) {
 /// MATCHER R4 F1: checking only a proposal's parties found refused wallets a few per tick and needed a cache whose
 /// expiry undid the progress); a refused wallet is left out of every search in the pass. Nothing is carried to the
 /// next pass. Everything fails closed: if either cannot be read, nothing is proposed.
-/// The result: `handedOff`; `resumeBelow`, the cursor a spread full pass continues below (null: do not move it); and
+/// The result: `handedOff`; `resumeAt`, the first `seq` a spread full pass tries next (null: do not move it); and
 /// `finished`, true only when every given taker was tried and nothing stopped the pass early.
 /// `budgetStop`: the pass stopped before a taker because the work budget was spent (not a failure: the next tick
 /// continues from that taker); `tried`: how many takers it searched.
 /// `answer`: the settler's answer to the hand-off, when there was one (accepted, an explicit refusal such as `busy` or
 /// `party_refused`, or unknown: the answer was lost and the marks stay).
-export type PassResult = { handedOff: number; resumeBelow: number | null; finished: boolean; budgetStop?: boolean; tried?: number; answer?: HandoffAnswer };
+export type PassResult = { handedOff: number; resumeAt: number | null; finished: boolean; budgetStop?: boolean; tried?: number; answer?: HandoffAnswer };
 export type HandoffAnswer = 'accepted' | 'refused' | 'unknown';
 
 export async function matchPass(state: DurableObjectState, cfg: Config, deps: MarketDeps, alert: Alert, takerSeqs: number[] | null, budget?: number): Promise<PassResult> {
@@ -286,14 +286,16 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
   const nowS = Math.floor(deps.now() / 1000);
   // An order in a proposal the settler accepted is in flight until it reports: it is in no other proposal.
   const book = allOrders(sql).filter((o) => o.expiration > BigInt(nowS) && !o.inFlight);
-  // Newest first: the later order of a crossing pair is the taker, so the resting order sets the price.
+  // Oldest first, as orders arrived: of two orders waiting to take, the earlier one takes first, as it would have on
+  // arrival had the settler been free (adversary R28). Makers are still only older orders (match.ts usable), so the
+  // later order of a crossing pair is the taker and the resting order sets the price.
   // Takers by booking (`seq`), never by hash: the caller's booking can be removed and the same signed order booked again
   // before this pass reads the book, and that newer booking is not the caller's to try (Codex MATCHER R9 F2).
-  const takers = (takerSeqs === null ? book : book.filter((o) => takerSeqs.includes(o.seq))).sort((a, b) => b.seq - a.seq);
+  const takers = (takerSeqs === null ? book : book.filter((o) => takerSeqs.includes(o.seq))).sort((a, b) => a.seq - b.seq);
   const nOptions = Number(getMeta(sql, 'n_options') ?? 0);
-  if (takers.length === 0 || nOptions < 2) return { handedOff: 0, resumeBelow: null, finished: true };
+  if (takers.length === 0 || nOptions < 2) return { handedOff: 0, resumeAt: null, finished: true };
   // A stopped market matches nothing until a person restarts it (plan 6.2).
-  if (getMeta(sql, 'stopped') !== null) return { handedOff: 0, resumeBelow: null, finished: false };
+  if (getMeta(sql, 'stopped') !== null) return { handedOff: 0, resumeAt: null, finished: false };
 
   const chain = chainCtx(state, cfg, deps);
   // refused roles and accounts refused for the day, lowercase; read at the first proposal of this pass (below)
@@ -305,7 +307,7 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
   let tried = 0;
   for (const taker of takers) {
     // Spent: stop before this taker (never before the first), and the next tick starts with it.
-    if (budget !== undefined && tried > 0 && work.used >= budget) return { handedOff: 0, resumeBelow: taker.seq + 1, finished: false, budgetStop: true, tried };
+    if (budget !== undefined && tried > 0 && work.used >= budget) return { handedOff: 0, resumeAt: taker.seq, finished: false, budgetStop: true, tried };
     tried++;
     let p = propose(taker, book, opts);
     if (!p) continue;
@@ -320,7 +322,7 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
         for (const a of await syncRefusals(sql, deps)) blocked.add(a);
       } catch (err) {
         alert('match_read_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'refusal list unreadable');
-        return { handedOff: 0, resumeBelow: null, finished: false };
+        return { handedOff: 0, resumeAt: null, finished: false };
       }
       checked = true;
       // every party of every proposal from here on is a checked maker of `book`; search again without the refused
@@ -337,12 +339,12 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
     // priority (Codex MATCHER R8 F1).
     const snap = new Map(book.map((o) => [o.hash, o]));
     // stopped by an outcome applied while this pass awaited its reads (adversary R27): nothing more is handed off
-    if (getMeta(sql, 'stopped') !== null) return { handedOff: 0, resumeBelow: null, finished: false };
+    if (getMeta(sql, 'stopped') !== null) return { handedOff: 0, resumeAt: null, finished: false };
     if (hashes.some((h) => {
       const now = getOrder(sql, h);
       const was = snap.get(h);
       return !now || !was || now.seq !== was.seq || now.inFlight || now.filled !== was.filled;
-    })) return { handedOff: 0, resumeBelow: taker.seq + 1, finished: false }; // this taker again next time
+    })) return { handedOff: 0, resumeAt: taker.seq, finished: false }; // this taker again next time
     markInFlight(sql, hashes, deps.now());
     // Only the settler's explicit refusal releases the marks. A lost or unreadable answer may hide an acceptance
     // (the settler stores the proposal before it answers), so the marks stay until the settler reports, or until
@@ -354,13 +356,13 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
       alert('handoff_unconfirmed', 'the settler did not answer the hand-off; its orders stay marked until it is known');
     }
     if (answer === 'refused') releaseInFlight(sql, hashes, deps.now());
-    return { handedOff: 1, resumeBelow: taker.seq, finished: false, answer };
+    return { handedOff: 1, resumeAt: taker.seq + 1, finished: false, answer };
   }
-  return { handedOff: 0, resumeBelow: takers.length > 0 ? takers[takers.length - 1].seq : null, finished: true, tried };
+  return { handedOff: 0, resumeAt: null, finished: true, tried };
 }
 
 /// Codex MATCHER R3 F2: the alarm's full pass, spread over ticks with a bound per tick. Each tick searches takers
-/// newest first, continuing below the stored cursor and wrapping back to the newest, until TICK_WORK units of search
+/// oldest first, continuing from the stored cursor and wrapping back to the oldest, until TICK_WORK units of search
 /// work are spent (counted by the search itself, adversary R9: a count of takers did not bound the work), and always
 /// at least one taker, so every booked order is tried at least once per rotation however often the book changes: no
 /// fixed prefix (R2). A rotation takes at most one tick per order, and on the worst book found about 80. A whole rotation that saw the same book throughout and handed nothing off marks
@@ -377,21 +379,21 @@ export async function spreadPass(state: DurableObjectState, cfg: Config, deps: M
   if (getMeta(sql, 'rot_fp') === null) startRotation(sql, print);
   else if (getMeta(sql, 'rot_fp') !== print) setMeta(sql, 'rot_clean', '0');
   const nowS = BigInt(Math.floor(nowMs / 1000));
-  const book = all.filter((o) => o.expiration > nowS && !o.inFlight).sort((a, b) => b.seq - a.seq);
+  const book = all.filter((o) => o.expiration > nowS && !o.inFlight);
   const cur = getMeta(sql, 'tick_cursor');
-  const below = cur === null ? book : book.filter((o) => o.seq < Number(cur));
-  const r = await matchPass(state, cfg, deps, alert, below.map((o) => o.seq), TICK_WORK);
+  const from = cur === null ? book : book.filter((o) => o.seq >= Number(cur));
+  const r = await matchPass(state, cfg, deps, alert, from.map((o) => o.seq), TICK_WORK);
   // Stopping for the budget is not a failure: the rotation can still end clean.
   if (r.handedOff > 0 || (!r.finished && !r.budgetStop)) setMeta(sql, 'rot_clean', '0');
   if (r.finished) {
-    // The rotation is complete: idle if it was clean, then start the next one from the newest order.
+    // The rotation is complete: idle if it was clean, then start the next one from the oldest order.
     if (getMeta(sql, 'rot_clean') === '1' && getMeta(sql, 'rot_fp') === print) {
       setMeta(sql, 'idle_fp', print);
       setMeta(sql, 'idle_at', String(nowMs));
     }
     startRotation(sql, print);
-  } else if (r.resumeBelow !== null) {
-    setMeta(sql, 'tick_cursor', String(r.resumeBelow));
+  } else if (r.resumeAt !== null) {
+    setMeta(sql, 'tick_cursor', String(r.resumeAt));
   }
   return { handedOff: r.handedOff, tried: r.tried ?? 0, skipped: false };
 }
@@ -418,7 +420,7 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   deleteExpired(sql, Math.floor(deps.now() / 1000));
   // refusal records no intake can still be waiting for (on an emptied book too)
   sql.exec(`DELETE FROM refused_drops WHERE at < ?`, deps.now() - REFUSED_DROP_KEEP_MS);
-  sql.exec(`DELETE FROM filled_orders WHERE at < ?`, deps.now() - REFUSED_DROP_KEEP_MS);
+  sql.exec(`DELETE FROM order_fills WHERE at < ?`, deps.now() - REFUSED_DROP_KEEP_MS);
   if (countOrders(sql) === 0) {
     delMeta(sql, 'log_cursor');
     delMeta(sql, 'refusals_since'); // an empty book has nothing to drop: the next read starts from its own day
