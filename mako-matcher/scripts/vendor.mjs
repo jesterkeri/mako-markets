@@ -39,8 +39,8 @@ const root = resolve(opt('--root', join(dirname(fileURLToPath(import.meta.url)),
 const candidates = [
   opt('--source', null),
   process.env.MAKO_CONTRACTS_DIR,
-  join(root, '..', '..', '..', '..', '..', 'mako-contracts', '.claude', 'worktrees', 'outcome-exchange'),
-  join(root, '..', '..', 'mako-contracts', '.claude', 'worktrees', 'outcome-exchange'),
+  join(root, '..', '..', '..', '..', '..', 'mako-contracts', '.claude', 'worktrees', 'order-signer'),
+  join(root, '..', '..', 'mako-contracts', '.claude', 'worktrees', 'order-signer'),
 ].filter(Boolean);
 const source = candidates.map((c) => resolve(c)).find((c) => existsSync(join(c, 'src', 'MakoOutcomeExchangeV1.sol'))) ?? null;
 
@@ -86,7 +86,7 @@ if (args.includes('--update')) {
     process.exit(1);
   }
   for (const f of FILES) writeFileSync(join(root, f.vendored + '.sha256'), `${sha(readFileSync(join(root, f.vendored)))}  ${f.vendored.split('/').pop()}\n`);
-  writeFileSync(manifestPath, JSON.stringify({ repo: 'mako-contracts', branch: 'feat/outcome-exchange-v1', commit: gitHead(source) }, null, 2) + '\n');
+  writeFileSync(manifestPath, JSON.stringify({ repo: 'mako-contracts', branch: 'feat/exchange-order-signer', commit: gitHead(source) }, null, 2) + '\n');
   console.log(`vendor: updated from ${source} at ${gitHead(source)}`);
   process.exit(0);
 }
