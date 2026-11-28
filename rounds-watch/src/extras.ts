@@ -138,6 +138,31 @@ export function noteHouses(seen: HouseSpan[][], x: ExtraRead | null, nowS: numbe
   }
 }
 
+/// Whether the active-round cap was reached, as seen by consecutive runs: [from, to] with the same answer throughout.
+export interface CapSpan {
+  full: boolean;
+  from: number;
+  to: number;
+}
+
+/// Records this run's view of the cap (an unread cap records nothing, so it leaves a gap).
+export function noteCap(seen: CapSpan[], x: ExtraRead | null, nowS: number): void {
+  if (!x || x.activeCount === null || x.maxActive === null) return;
+  const full = x.activeCount >= x.maxActive;
+  const last = seen[seen.length - 1];
+  if (last && last.full === full && nowS - last.to <= 2 * SCHEDULER_PERIOD_S) last.to = nowS;
+  else seen.push({ full, from: nowS, to: nowS });
+  const keep = seen.filter((sp) => sp.to >= nowS - HOUSE_HISTORY_S).slice(-4 * HOUSE_SPANS);
+  seen.splice(0, seen.length, ...keep);
+}
+
+/// The cap at time `t`: known only inside a span (runs before and after it saw the same answer); between two runs
+/// that disagree, or with no run around it, unknown.
+export function capAt(spans: readonly CapSpan[], t: number): 'full' | 'open' | 'unknown' {
+  const sp = spans.find((s) => s.from <= t && t <= s.to);
+  return sp === undefined ? 'unknown' : sp.full ? 'full' : 'open';
+}
+
 /// Whether the house blocked `slot` at the scheduler run that decided it (`last`, by default its last chance). A round
 /// the house held then starts before the slot (any later round of that house is booked only after that chance), and a
 /// house seen free stays free until the scheduler books it, which it cannot do for an earlier slot that late.
@@ -190,6 +215,7 @@ export function explainSkip(
   startOf: (id: number) => number | undefined = () => undefined,
   seen: readonly (HouseSpan[] | undefined)[] = [],
   opened: readonly number[] = [],
+  capSeen: readonly CapSpan[] = [],
 ): string {
   const h = houseOf(slot, intervalS);
   const active = x?.houseActive[h] ?? null;
@@ -209,12 +235,14 @@ export function explainSkip(
     return active !== 0n && start === undefined
       ? `House ${h + 1} ${short(houses[h])} holds unfinished round ${active} now, but this watch did not read when it starts, nor see the house free by the scheduler's last run that could book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design house-busy skip explains it.`
       : `This watch did not see house ${h + 1} ${short(houses[h])} free by the scheduler's last run that could book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design house-busy skip explains it.`;
-  if (x.activeCount === null || x.maxActive === null)
-    return `The active-round cap could not be read, so this watch cannot say whether the scheduler's by-design skip rules explain it.`;
-  if (x.activeCount >= x.maxActive)
-    return `This MATCHES the scheduler's by-design cap skip: ${x.activeCount} of ${x.maxActive} rounds are active, the contract's cap.`;
-  const house = active !== 0n ? `house ${h + 1} ${short(houses[h])} holds only round ${active}, which starts after this slot,` : `house ${h + 1} ${short(houses[h])} has no unfinished round`;
-  return `This does NOT match the scheduler's by-design skips as of now: ${house} and the active-round cap is not reached. Check the scheduler Worker: its logs, DRY_RUN, its house key and the house's gas.`;
+  // The cap as the scheduler read it at that run, not as it is now (adversary pass 6).
+  const cap = capAt(capSeen, last);
+  if (cap === 'unknown')
+    return `This watch did not see the active-round cap on both sides of the scheduler's last run that could book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design cap skip explains it.`;
+  if (cap === 'full')
+    return `This MATCHES the scheduler's by-design cap skip: the contract's active-round cap was reached at the scheduler's last run that could book this slot (${iso(last)}).`;
+  const now = active !== 0n ? ` (it now holds only round ${active}, which starts after this slot)` : '';
+  return `This does NOT match the scheduler's by-design skips: house ${h + 1} ${short(houses[h])} was free${now} and the active-round cap was not reached at the scheduler's last run that could book this slot (${iso(last)}). Check the scheduler Worker: its logs, DRY_RUN, its house key and the house's gas.`;
 }
 
 export function slotLine(
@@ -225,10 +253,11 @@ export function slotLine(
   startOf?: (id: number) => number | undefined,
   seen?: readonly (HouseSpan[] | undefined)[],
   opened?: readonly number[],
+  capSeen?: readonly CapSpan[],
 ): string {
   const h = houseOf(slot, intervalS);
   return (
     `Rounds slot ${iso(slot)} has NO round: its booking deadline (${iso(slot - MIN_LEAD_S)}, ${MIN_LEAD_S / 60} min before the start) passed and no round starts then. ` +
-    `It belonged to house ${h + 1}. ${explainSkip(slot, intervalS, houses, x, startOf, seen, opened)}`
+    `It belonged to house ${h + 1}. ${explainSkip(slot, intervalS, houses, x, startOf, seen, opened, capSeen)}`
   );
 }

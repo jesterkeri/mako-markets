@@ -250,6 +250,11 @@ describe('missed Rounds slot', () => {
   it('says it matches the by-design skip when the active-round cap is reached', async () => {
     w.extras.activeCount = 10n;
     await watching();
+    // runs on both sides of the scheduler's last chance (its real cadence): the cap is judged as seen around it
+    at(S - 900 - 240);
+    await run();
+    at(S - 900 + 60);
+    await run();
     at(deadline + SLOT_GRACE_S);
     await run();
     expect(w.messages[0]).toContain('MATCHES');
@@ -259,6 +264,11 @@ describe('missed Rounds slot', () => {
   it('says it does NOT match the by-design skip when the house is free and the cap is not reached', async () => {
     w.extras.houseActive = [77n, 0n]; // the other house is busy; slot S is house 2's, which is free
     await watching();
+    // runs on both sides of the scheduler's last chance (its real cadence): the cap is judged as seen around it
+    at(S - 900 - 240);
+    await run();
+    at(S - 900 + 60);
+    await run();
     at(deadline + SLOT_GRACE_S);
     await run();
     expect(w.messages[0]).toContain('does NOT match');
@@ -362,8 +372,9 @@ describe('explainSkip: a house judged at the scheduler last chance to book the s
   });
   it('seen free by the last chance: does NOT match, even if booked for a later slot since', async () => {
     const { explainSkip } = await import('../src/extras');
-    expect(explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x(), undefined, [undefined, [span(0, null, S - 3600, S - 1140)]])).toContain('does NOT match');
-    const later = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x(2n), (id) => (id === 2 ? S + 2 * INTERVAL : undefined), [undefined, [span(0, null, S - 3600, S - 1140), span(2, S + 2 * INTERVAL, S - 540, S - 540)]]);
+    const open = [{ full: false, from: S - 3600, to: S - 540 }]; // the cap seen not reached around the last chance
+    expect(explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x(), undefined, [undefined, [span(0, null, S - 3600, S - 1140)]], [], open)).toContain('does NOT match');
+    const later = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x(2n), (id) => (id === 2 ? S + 2 * INTERVAL : undefined), [undefined, [span(0, null, S - 3600, S - 1140), span(2, S + 2 * INTERVAL, S - 540, S - 540)]], [], open);
     expect(later).toContain('does NOT match');
   });
   it('never seen: cannot say', async () => {

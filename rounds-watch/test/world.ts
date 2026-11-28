@@ -43,6 +43,8 @@ export interface R {
   start: number;
   status: number;
   reason?: number;
+  /// When it was booked (unix seconds); default start - 3600.
+  open?: number;
   up: bigint;
   down: bigint;
 }
@@ -76,7 +78,7 @@ export const freshWorld = (): World => ({
 function roundResult(r: R) {
   return {
     creator: '0x0000000000000000000000000000000000000C0C' as Hex,
-    openTime: BigInt(r.start - 3600),
+    openTime: BigInt(r.open ?? r.start - 3600),
     startTime: BigInt(r.start),
     status: r.status,
     outcome: 0,

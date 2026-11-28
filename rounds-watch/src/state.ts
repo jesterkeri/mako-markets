@@ -58,6 +58,9 @@ export interface Meta {
   opened: number[];
   /// Per house (index 0, 1): what earlier runs saw it hold, as spans (extras.ts HouseSpan), the last 12 hours.
   houseSeen: { round: number; start: number | null; from: number; to: number }[][];
+  /// Whether earlier runs saw the active-round cap reached, as spans (extras.ts CapSpan), the last 12 hours: the
+  /// scheduler reads the cap at its own run, so a skip is judged on the cap then, not at the alert (adversary pass 6).
+  capSeen: { full: boolean; from: number; to: number }[];
   /// Slots found with no round whose alert Telegram has not confirmed yet: said every run until it is, for up to 2 days,
   /// even once they are older than the 6-hour look-back for new slots (adversary pass 3).
   slotPending: number[];
@@ -79,6 +82,7 @@ export const INITIAL_META: Meta = {
   starts: [],
   opened: [],
   houseSeen: [],
+  capSeen: [],
   slotPending: [],
   lastStatus: null,
   lastRunAt: null,

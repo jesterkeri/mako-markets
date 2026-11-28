@@ -24,7 +24,7 @@ import { REFUND_REASON, STATUS, WATCH_ABI } from './abi';
 import { send, type HttpResult, type Net } from './net';
 import { aggregate, decodeAggregate } from './multicall';
 import { rpcBatch, type RpcBatch, type RpcCall } from './rpc';
-import { balanceLine, BALANCE_REPEAT_MS, iso, noteHouses, readExtras, slotLine, slotsToJudge, STARTS_KEEP_S, type ExtraRead, type WalletCfg } from './extras';
+import { balanceLine, BALANCE_REPEAT_MS, iso, noteCap, noteHouses, readExtras, slotLine, slotsToJudge, STARTS_KEEP_S, type ExtraRead, type WalletCfg } from './extras';
 import type { AlertKind, Evidence, Meta, PendingNoPrice } from './state';
 
 /// N21: a round unsettled this long after close is flagged.
@@ -134,6 +134,7 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     starts: [...(m.starts ?? [])],
     opened: [...(m.opened ?? [])],
     houseSeen: [...(m.houseSeen ?? [])],
+    capSeen: [...(m.capSeen ?? [])],
     slotPending: [...(m.slotPending ?? [])],
     lastStatus: m.lastStatus ?? null,
     lastRunAt: m.lastRunAt ?? null,
@@ -273,6 +274,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   // as "fine": it neither alerts nor clears (below), and the run is not reported ok.
   const extra = await readExtras(deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
   noteHouses(meta.houseSeen, extra, nowS, (id) => rounds.find((r) => r.id === id)?.startTime);
+  noteCap(meta.capSeen, extra, nowS);
   const wallets = walletDue(cfg, meta, extra, nowMs);
   let extrasUnread = wallets.unread;
   const extraDue: { line: string; said: () => void }[] = wallets.due;
@@ -290,7 +292,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
       if (known.has(s) || meta.slotAlerted[String(s)] !== undefined) continue;
       meta.slotPending.push(s);
       extraDue.push({
-        line: slotLine(s, cfg.intervalS, cfg.houses, extra, (id) => rounds.find((r) => r.id === id)?.startTime, meta.houseSeen, meta.opened),
+        line: slotLine(s, cfg.intervalS, cfg.houses, extra, (id) => rounds.find((r) => r.id === id)?.startTime, meta.houseSeen, meta.opened, meta.capSeen),
         said: () => {
           meta.slotAlerted[String(s)] = nowMs;
           meta.slotPending = meta.slotPending.filter((x) => x !== s);
