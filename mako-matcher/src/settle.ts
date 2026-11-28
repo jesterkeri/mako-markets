@@ -67,7 +67,8 @@ export const SETTLER_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS counters (utc_day TEXT PRIMARY KEY, sends INTEGER NOT NULL, mon_reserved TEXT NOT NULL, cap_wei TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS failures (maker TEXT NOT NULL, utc_day TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (maker, utc_day))`,
   // What still has to be told to a market object.
-  `CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, market_id TEXT NOT NULL, body TEXT NOT NULL)`,
+  // tried: 0 until a report of the row fails, then the turn of that failure (rising), so a failing market goes to the back
+  `CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, market_id TEXT NOT NULL, body TEXT NOT NULL, tried INTEGER NOT NULL DEFAULT 0)`,
 ];
 
 export function utcDay(ms: number): string {
@@ -270,21 +271,29 @@ export class Settler {
     return e;
   }
 
-  /// Reports kept outcomes while fewer than `limit` subrequests are spent; the rest wait for the next tick, in order.
+  /// Reports kept outcomes while fewer than `limit` subrequests are spent; the rest wait for the next tick. Each market's
+  /// outcomes go in id order, and a market that does not take one gets none of its later ones this pass. Markets take
+  /// turns: never-failed first, then by how long ago their oldest outcome last failed, so markets that keep failing cannot
+  /// fill every pass's budget and leave a working market's outcome unsent (Codex MATCHER R9 F1).
   private async flushOutbox(limit: number) {
-    const failed = new Set<string>(); // a market that did not take one outcome gets none of its later ones this pass
-    for (const r of this.d.sql.exec<{ id: number; market_id: string; body: string }>(`SELECT id, market_id, body FROM outbox ORDER BY id`).toArray()) {
-      if (failed.has(r.market_id)) continue;
-      if (this.spent >= limit) break;
-      try {
-        // The outbox id goes with the outcome: a retry after a lost answer carries the same id, and the market applies
-        // each id once.
-        this.spent++;
-        await this.d.report(r.market_id, { ...(JSON.parse(r.body) as Outcome), id: `${this.epoch()}-${r.id}` });
-        this.d.sql.exec(`DELETE FROM outbox WHERE id = ?`, r.id);
-      } catch {
-        failed.add(r.market_id);
-        this.alertOnce('report_failed', `market ${r.market_id} did not take the outcome; it is kept and retried`);
+    const rows = this.d.sql.exec<{ id: number; market_id: string; body: string; tried: number }>(`SELECT id, market_id, body, tried FROM outbox ORDER BY id`).toArray();
+    const byMarket = new Map<string, typeof rows>();
+    for (const r of rows) byMarket.set(r.market_id, [...(byMarket.get(r.market_id) ?? []), r]);
+    const queue = [...byMarket.values()].sort((a, b) => a[0].tried - b[0].tried || a[0].id - b[0].id);
+    for (const market of queue) {
+      for (const r of market) {
+        if (this.spent >= limit) return;
+        try {
+          // The outbox id goes with the outcome: a retry after a lost answer carries the same id, and the market applies
+          // each id once.
+          this.spent++;
+          await this.d.report(r.market_id, { ...(JSON.parse(r.body) as Outcome), id: `${this.epoch()}-${r.id}` });
+          this.d.sql.exec(`DELETE FROM outbox WHERE id = ?`, r.id);
+        } catch {
+          this.d.sql.exec(`UPDATE outbox SET tried = (SELECT MAX(tried) FROM outbox) + 1 WHERE id = ?`, r.id);
+          this.alertOnce('report_failed', `market ${r.market_id} did not take the outcome; it is kept and retried`);
+          break;
+        }
       }
     }
   }

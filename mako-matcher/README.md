@@ -67,6 +67,10 @@ Refusal codes: `bad_request`, `wrong_market`, `bad_expiration`, `expired`, `bad_
 `order_filled`, `account_refused_today`, `duplicate_order`, `too_many_orders`, `insufficient_cash`,
 `insufficient_shares`; 503: `not_configured`, `chain_read_failed`, `refusal_list_unavailable`.
 
+`400 account_refused` (the account was excluded for a day covering this booking while the request ran) also carries
+`handedOff` and `handoff`: with `handoff` `accepted` or `unknown` the booking's match may still settle, and the booking is
+removed when it reports.
+
 ## Not built yet (operations track)
 
 Plan 10.1 `[r28]`: no product key is funded, nothing is deployed and no user trades until the operations track is

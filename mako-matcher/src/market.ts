@@ -183,7 +183,7 @@ export async function handleRequest(state: DurableObjectState, env: Env, req: Re
     // this booking, not just this signed order: the same hash can be removed and booked again meanwhile (Codex R8 F1)
     const seq = result.order.seq;
     try {
-      const r = await matchPass(state, cfg, deps, alert, [result.hash]);
+      const r = await matchPass(state, cfg, deps, alert, [seq]);
       handedOff = r.handedOff;
       handoff = r.answer ?? null;
     } catch (err) {
@@ -195,7 +195,8 @@ export async function handleRequest(state: DurableObjectState, env: Env, req: Re
     // R23); its refused_drops row, written then, is pruned by the tick.
     const own = sql.exec<{ remove_at_release: number; refused: number }>(`SELECT remove_at_release, refused FROM orders WHERE seq = ?`, seq).toArray()[0];
     if (sql.exec(`DELETE FROM refused_drops WHERE seq = ? RETURNING seq`, seq).toArray().length > 0 || own?.refused) {
-      return json(400, { ok: false, code: 'account_refused', hash: result.hash });
+      // The hand-off goes with it: an accepted or unknown hand-off may still settle this booking (Codex MATCHER R9 F3).
+      return json(400, { ok: false, code: 'account_refused', hash: result.hash, handedOff, handoff });
     }
     // `booked`: this booking is on the book now (resting or in flight); removed for another reason (a cancel, a fill,
     // expiry) meanwhile, or flagged to go when its match reports (a cancel, expiry or nonce bump while in flight): false
@@ -280,13 +281,15 @@ function serialize(p: Proposal) {
 export type PassResult = { handedOff: number; resumeBelow: number | null; finished: boolean; budgetStop?: boolean; tried?: number; answer?: HandoffAnswer };
 export type HandoffAnswer = 'accepted' | 'refused' | 'unknown';
 
-export async function matchPass(state: DurableObjectState, cfg: Config, deps: MarketDeps, alert: Alert, takerHashes: Hex[] | null, budget?: number): Promise<PassResult> {
+export async function matchPass(state: DurableObjectState, cfg: Config, deps: MarketDeps, alert: Alert, takerSeqs: number[] | null, budget?: number): Promise<PassResult> {
   const sql = state.storage.sql;
   const nowS = Math.floor(deps.now() / 1000);
   // An order in a proposal the settler accepted is in flight until it reports: it is in no other proposal.
   const book = allOrders(sql).filter((o) => o.expiration > BigInt(nowS) && !o.inFlight);
   // Newest first: the later order of a crossing pair is the taker, so the resting order sets the price.
-  const takers = (takerHashes === null ? book : book.filter((o) => takerHashes.includes(o.hash))).sort((a, b) => b.seq - a.seq);
+  // Takers by booking (`seq`), never by hash: the caller's booking can be removed and the same signed order booked again
+  // before this pass reads the book, and that newer booking is not the caller's to try (Codex MATCHER R9 F2).
+  const takers = (takerSeqs === null ? book : book.filter((o) => takerSeqs.includes(o.seq))).sort((a, b) => b.seq - a.seq);
   const nOptions = Number(getMeta(sql, 'n_options') ?? 0);
   if (takers.length === 0 || nOptions < 2) return { handedOff: 0, resumeBelow: null, finished: true };
   // A stopped market matches nothing until a person restarts it (plan 6.2).
@@ -375,7 +378,7 @@ export async function spreadPass(state: DurableObjectState, cfg: Config, deps: M
   const book = all.filter((o) => o.expiration > nowS && !o.inFlight).sort((a, b) => b.seq - a.seq);
   const cur = getMeta(sql, 'tick_cursor');
   const below = cur === null ? book : book.filter((o) => o.seq < Number(cur));
-  const r = await matchPass(state, cfg, deps, alert, below.map((o) => o.hash), TICK_WORK);
+  const r = await matchPass(state, cfg, deps, alert, below.map((o) => o.seq), TICK_WORK);
   // Stopping for the budget is not a failure: the rotation can still end clean.
   if (r.handedOff > 0 || (!r.finished && !r.budgetStop)) setMeta(sql, 'rot_clean', '0');
   if (r.finished) {
