@@ -21,6 +21,22 @@ export interface InFlight {
   roundId: string;
   sentAt: number;
   kind?: TxKind;
+  /// Sent through RPC_FALLBACK_URL. Any node may see its receipt or its used nonce, but only the node that sent it may
+  /// judge it lost: another node that never saw it would, and the keeper would sign a second one at its nonce
+  /// (adversary on c2c6336).
+  via?: 'fallback';
+  /// The node that sent it: a fingerprint of the URL it went through (run.ts nodeId), never the URL. Only that node may
+  /// judge it lost, so changing RPC_URL or RPC_FALLBACK_URL while it is in flight cannot hand that judgement to a node
+  /// that never saw it (Codex KEEPER_SAFEGUARDS R1 F1). Older records have none and fall back to `via`.
+  node?: string;
+  /// The signed bytes, so a stuck transaction can be sent again, unchanged, through the other provider.
+  raw?: string;
+  /// The node it was sent again through, and when: that node may hold it too, so it must also say it does not before
+  /// the sender may call it lost (Codex KEEPER_SAFEGUARDS R1 F2).
+  handedTo?: string;
+  handedAt?: number;
+  /// When the sender first asked for it to go through the other provider; the offer lapses TX_STUCK_MS later.
+  handOffAt?: number;
 }
 
 export interface Meta {
@@ -46,6 +62,10 @@ export interface Meta {
   poolRefundsSent: number[];
   /// Set when the breaker trips; V4 refunds stay halted until REFUND_BREAKER_RESET is later than this.
   breakerTrippedAt: number | null;
+  /// Runs in a row that held back a send because too little time was left to sign and send it (run.ts sendTx).
+  heldBack?: number;
+  /// The next run uses RPC_FALLBACK_URL: set when a run ends in an RPC failure (run.ts), cleared by any other end.
+  useFallback?: boolean;
 }
 
 export const INITIAL_META: Meta = {

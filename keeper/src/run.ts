@@ -30,7 +30,7 @@ import {
   type Due,
   type HmacHex,
 } from '../../rounds-delivery/src/index';
-import { send, type Net } from './net';
+import { FETCH_TIMEOUT_MS, send, type Net } from './net';
 import { hexQuantity, rpcBatch, safeQuantity, type RpcCall, type RpcItem } from './rpc';
 import { decodeErrorResult, decodeFunctionResult, encodeFunctionData, type Abi } from 'viem';
 import { POOLS_ABI, ROUND_STATUS, ROUNDS_REFUND_ABI } from './abi-refunds';
@@ -46,6 +46,22 @@ export const TX_STUCK_MS = 3 * 60_000;
 /// reported, so one rate-limited minute does not page. Four minutes, not five: a failure can begin up to a
 /// minute before the next run sees it, and T0.1c wants the alert within 5 minutes of the first failure.
 export const UNHEALTHY_REPORT_MS = 4 * 60_000;
+/// Runs in a row that hold back a send for lack of time, after which Healthchecks is told at once rather than after
+/// UNHEALTHY_REPORT_MS: one slow minute stays quiet, a second means the RPC keeps settlements waiting (Joshua 2026-11-04).
+export const HELD_BACK_ALERT_RUNS = 2;
+/// The detail a run ends with when it holds back a send (sendTx); it signed nothing, so nothing is in flight.
+const HELD_BACK = 'deadline before signing; nothing signed';
+/// The end of a tx-stuck detail when this run's node did not send the transaction in flight and cannot see it.
+const NOT_SENDER = 'unknown to this node, which did not send it; nothing sent';
+/// The end of a tx-stuck detail when the sender asks for the stuck transaction to go through the other provider next run.
+const TO_OTHER = 'to be sent again, unchanged, through the other provider; nothing sent';
+
+/// A stable, non-secret name for an RPC endpoint: the first 16 hex digits of the SHA-256 of its URL. The URL can carry a
+/// provider key, so only this is stored, and it changes whenever the URL does.
+export async function nodeId(url: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url)));
+  return Array.from(d.slice(0, 8), (b) => b.toString(16).padStart(2, '0')).join('');
+}
 /// Transactions for one round that revert on chain or are dropped, after which it is no longer sent.
 export const MAX_TX_FAILURES = 2;
 /// Gas balance for fewer than this many settlements is reported, so it is topped up before it runs out.
@@ -125,6 +141,8 @@ export interface Outcome {
   detail?: string;
   /// The earlier transaction's result, when this run resolved it and went on to the next round.
   prior?: Outcome;
+  /// This run read and sent through RPC_FALLBACK_URL (Joshua 2026-11-04), never the URL itself.
+  fallback?: true;
   /// A condition that is unhealthy whatever this run's own status: a pending round 30+ minutes past close,
   /// or one no longer sent after repeated failed transactions. Raised every run while it holds, so a failing
   /// round cannot hide between other rounds' healthy runs.
@@ -133,7 +151,7 @@ export interface Outcome {
 
 const line = (o: Outcome): string => (o.detail ? `${o.status}:${o.detail}` : o.status);
 export function describe(o: Outcome): string {
-  return [line(o), o.prior ? `after ${line(o.prior)}` : null, o.alarm ? `ALARM ${o.alarm}` : null].filter(Boolean).join(' | ');
+  return [line(o), o.prior ? `after ${line(o.prior)}` : null, o.fallback ? 'via fallback RPC' : null, o.alarm ? `ALARM ${o.alarm}` : null].filter(Boolean).join(' | ');
 }
 export const unhealthyRun = (o: Outcome): boolean =>
   isUnhealthy(o.status) || (o.prior !== undefined && isUnhealthy(o.prior.status)) || o.alarm !== undefined;
@@ -146,6 +164,14 @@ export interface RunConfig {
   breakerResetAt: number | null;
   keeperAddress: Hex;
   rpcUrl: string;
+  /// RPC_FALLBACK_URL (secret, never logged): a whole run goes through it after a run that ended in an RPC failure, so
+  /// one slow or refusing provider cannot keep settlements waiting. Unset: every run uses rpcUrl, as before.
+  fallbackRpcUrl?: string | null;
+  /// Set by runKeeper only: this run talks to fallbackRpcUrl, so a transaction it sends is recorded as sent there.
+  onFallback?: true;
+  /// Set by runKeeper only: nodeId of this run's endpoint, and the other configured endpoint, if any.
+  nodeId?: string;
+  other?: { id: string; url: string };
   datastreamsUrl: string;
   datastreamsKey: string;
   datastreamsSecret: string;
@@ -196,7 +222,18 @@ export async function runKeeper(cfg: RunConfig, deps: Deps): Promise<Outcome> {
     poolsOpen: [...(a.poolsOpen ?? [])],
     poolRefundsSent: [...(a.poolRefundsSent ?? [])],
     breakerTrippedAt: a.breakerTrippedAt ?? null,
+    heldBack: a.heldBack ?? 0,
+    useFallback: a.useFallback ?? false,
   };
+  // One provider for the whole run, so its nonce, receipt and pending reads and its send all come from the same node.
+  // Which one is decided at the end of the previous run (below).
+  const primaryId = await nodeId(cfg.rpcUrl);
+  const fallbackId = cfg.fallbackRpcUrl ? await nodeId(cfg.fallbackRpcUrl) : null;
+  const hasFallback = fallbackId !== null && fallbackId !== primaryId;
+  const fallback = meta.useFallback === true && hasFallback;
+  const runCfg: RunConfig = fallback
+    ? { ...cfg, rpcUrl: cfg.fallbackRpcUrl!, onFallback: true, nodeId: fallbackId!, other: { id: primaryId, url: cfg.rpcUrl } }
+    : { ...cfg, nodeId: primaryId, other: hasFallback ? { id: fallbackId!, url: cfg.fallbackRpcUrl! } : undefined };
 
   // The breaker's reset is Joshua's: REFUND_BREAKER_RESET clears a trip only if it is later than the trip AND
   // not in the future. A future reset would otherwise clear every trip until that time, which is no breaker
@@ -207,9 +244,10 @@ export async function runKeeper(cfg: RunConfig, deps: Deps): Promise<Outcome> {
     meta.poolRefundsSent = [];
   }
 
+  const triedBefore = { ...meta.attempts };
   let outcome: Outcome;
   try {
-    outcome = await settleOne(cfg, deps, token, meta);
+    outcome = await settleOne(runCfg, deps, token, meta);
   } catch {
     // Anything unexpected is reported by kind only; the error text could carry a URL.
     outcome = { status: 'rpc-error', detail: 'unexpected' };
@@ -220,6 +258,31 @@ export async function runKeeper(cfg: RunConfig, deps: Deps): Promise<Outcome> {
       `automatic pool refunds HALTED by the breaker since ${iso(meta.breakerTrippedAt)}; set REFUND_BREAKER_RESET to a time after that and no later than now to resume` +
         (resetFuture ? ' (the REFUND_BREAKER_RESET set now is in the future, so it is ignored)' : ''),
     ]);
+
+  if (fallback) outcome = { ...outcome, fallback: true };
+  // The next run's provider. After an RPC-failed run, the other one, so neither a failing primary nor a failing
+  // fallback can hold every later run (adversaries on c2c6336 and fc1ff7c). After a run whose node could not see a
+  // transaction it did not send, the other one too: only the sender may judge it lost (settleOne). Otherwise the
+  // primary: any node sees a receipt or a used nonce.
+  const rpcFailed = outcome.status === 'rpc-error' || outcome.status === 'rpc-rate-limited';
+  const notSender = outcome.status === 'tx-stuck' && (outcome.detail?.endsWith(NOT_SENDER) === true || outcome.detail?.endsWith(TO_OTHER) === true);
+  meta.useFallback = (rpcFailed || notSender) && !fallback;
+  // Held-back sends count until a run sends (any other run leaves the count), and alert on a held-back run only, so
+  // a slow primary alternating with fallback runs that send nothing still alerts (adversary on fc1ff7c).
+  const held = outcome.status === 'rpc-error' && outcome.detail?.endsWith(HELD_BACK) === true;
+  const sent = outcome.status === 'sent' || outcome.status === 'sent-low-gas';
+  meta.heldBack = held ? (meta.heldBack ?? 0) + 1 : sent ? 0 : (meta.heldBack ?? 0);
+  // A held-back send used no turn: put back the stamp this run gave its round or refund, so the next run, on the other
+  // provider, takes the same one instead of a different due target (adversary on 19850ff). Pruned keys stay pruned.
+  if (held)
+    for (const [k, v] of Object.entries(meta.attempts))
+      if (v !== triedBefore[k]) {
+        if (k in triedBefore) meta.attempts[k] = triedBefore[k];
+        else delete meta.attempts[k];
+      }
+  const heldAlert = held && meta.heldBack >= HELD_BACK_ALERT_RUNS;
+  if (heldAlert)
+    outcome = withAlarms(outcome, [`${meta.heldBack} runs held back a send since the keeper last sent: the RPC answers too slowly to sign and send inside one run`]);
 
   const end = deps.net.now();
   meta.lastStatus = describe(outcome);
@@ -233,7 +296,7 @@ export async function runKeeper(cfg: RunConfig, deps: Deps): Promise<Outcome> {
     meta.unhealthySince ??= now;
   }
 
-  if (meta.unhealthySince !== null && end - meta.unhealthySince >= UNHEALTHY_REPORT_MS)
+  if ((meta.unhealthySince !== null && end - meta.unhealthySince >= UNHEALTHY_REPORT_MS) || heldAlert)
     await deps.ping('fail', `mako-settlement-keeper ${describe(outcome)}`);
   else if (!unhealthyRun(outcome)) await deps.ping('ok', describe(outcome));
   return outcome;
@@ -296,6 +359,34 @@ async function settleOne(cfg: RunConfig, deps: Deps, token: number, meta: Meta):
         meta.txFailures[fk] = (meta.txFailures[fk] ?? 0) + 1;
         prior = { status: 'tx-dropped', detail: `${label} ${f.hash} nonce used` };
       } else {
+        const here = cfg.nodeId;
+        const primaryId = cfg.onFallback ? cfg.other?.id : here;
+        const fallbackId = cfg.onFallback ? here : cfg.other?.id;
+        const sender = f.node ?? (f.via === 'fallback' ? fallbackId : primaryId);
+        // Before anyone may call it lost, its own signed bytes go through the other provider too, so a provider that
+        // answers a send but never broadcasts it cannot spend the target's failures on itself (Codex KEEPER_SAFEGUARDS
+        // R1 F2). The same bytes are the same transaction, so this can never put a second one at the nonce. The record
+        // is written first, as for any send: the other node may hold it from then on.
+        if (f.raw && f.handedTo === undefined && here !== undefined) {
+          if (here !== sender) {
+            const handed: InFlight = { ...f, handedTo: here, handedAt: nowMs };
+            const recorded = await deps.state.recordInFlight(token, handed, nowMs);
+            if (!recorded.ok) return { status: 'lease-lost', detail: label };
+            meta.inFlight = handed;
+            const res = await rpcBatch(deps.net, cfg.rpcUrl, [{ method: 'eth_sendRawTransaction', params: [f.raw] }]);
+            if (!res.ok) return rpcFailure(res.kind);
+            return { status: 'tx-stuck', detail: `${label} ${f.hash} nonce ${f.nonce} sent again, unchanged, through this provider` };
+          }
+          // Offered for TX_STUCK_MS at most: an other provider that cannot be reached never received the bytes, so after
+          // that the sender judges alone, as with no fallback, and a dead other provider cannot stall it (adversary on
+          // 1a08f54). The time is kept in the record; losing it to a failed commit only restarts the offer.
+          if (cfg.other && (f.handOffAt === undefined || nowMs - f.handOffAt < TX_STUCK_MS)) {
+            if (f.handOffAt === undefined) meta.inFlight = { ...f, handOffAt: nowMs };
+            return { status: 'tx-stuck', detail: `${label} ${f.hash} nonce ${f.nonce} ${TO_OTHER}` };
+          }
+        }
+        if (f.handedAt !== undefined && nowMs - f.handedAt < TX_STUCK_MS)
+          return { status: 'tx-pending', detail: `${label} ${f.hash} sent again through the other provider` };
         // The nonce is unused. A null receipt does not mean dropped: the node may hold it, unmined. Ask.
         const more = await rpc(cfg, deps, [
           { method: 'eth_getTransactionByHash', params: [f.hash] },
@@ -311,6 +402,28 @@ async function settleOne(cfg: RunConfig, deps: Deps, token: number, meta: Meta):
         if (known || pendingNonce > f.nonce) {
           // It may still land: keep it, send nothing, and say so every run until it resolves.
           return { status: 'tx-stuck', detail: `${label} ${f.hash} nonce ${f.nonce} ${known ? 'still known to the node' : 'pending'}` };
+        }
+        // Only the node that sent it may call it lost: another node may simply never have seen it, while the sender
+        // still holds it (adversary on c2c6336). Here it waits; the next run goes to the sender (runKeeper).
+        // The sender is named by its URL's fingerprint, so a node swapped in under the same variable is not it (Codex
+        // KEEPER_SAFEGUARDS R1 F1). If neither configured node sent it, nobody may judge it: it waits until it lands,
+        // or until that endpoint is configured again.
+        if (sender !== here) {
+          if (sender === undefined || sender !== cfg.other?.id)
+            return { status: 'tx-stuck', detail: `${label} ${f.hash} nonce ${f.nonce} sent through an endpoint no longer configured; nothing sent` };
+          return { status: 'tx-stuck', detail: `${label} ${f.hash} ${NOT_SENDER}` };
+        }
+        // A node it was sent again through may hold it too, so it must also not know it. Never judged without it.
+        if (f.handedTo !== undefined) {
+          const holder = f.handedTo === cfg.other?.id ? cfg.other.url : null;
+          if (holder === null)
+            return { status: 'tx-stuck', detail: `${label} ${f.hash} nonce ${f.nonce} also sent through an endpoint no longer configured; nothing sent` };
+          const o = await rpcBatch(deps.net, holder, [{ method: 'eth_getTransactionByHash', params: [f.hash] }]);
+          if (!o.ok || !o.items[0].ok)
+            return { status: 'tx-stuck', detail: `${label} ${f.hash} nonce ${f.nonce} the other provider, which also holds it, did not answer; nothing sent` };
+          const r = o.items[0].result;
+          if (r !== null && r !== undefined)
+            return { status: 'tx-stuck', detail: `${label} ${f.hash} nonce ${f.nonce} still known to the other provider` };
         }
         // Unknown to the node and its nonce unused: it may be replaced, at the SAME nonce only, so at most one of
         // the two can ever execute. The record is KEPT until a replacement at that nonce is actually recorded
@@ -520,11 +633,27 @@ async function sendTx(cfg: RunConfig, deps: Deps, token: number, meta: Meta, job
     return { status: 'tx-stuck', detail: `${label} replacement needs nonce ${meta.replaceNonce}, pending is ${nonce}; nothing sent` };
   }
 
+  // Sign only with time left for the send's full timeout: a transaction signed and recorded but never sent blocks every
+  // send for TX_STUCK_MS and is then counted as a failure (adversary on b7c6aab, a slow public RPC). A reserve sized
+  // from this run's answers (945f021) let a send slower than the reads be cut after signing (adversary on 945f021), so
+  // the full timeout is kept, at the cost of a few slow-RPC answer times production settled at (test it.fails cases).
+  if (deps.net.deadlineAt - deps.net.now() < FETCH_TIMEOUT_MS) return { status: 'rpc-error', detail: `${label} ${HELD_BACK}` };
   const raw = await deps.sign({ to: job.to, data: job.data, nonce, gas, maxFeePerGas, maxPriorityFeePerGas });
   const hash = keccak256(raw);
   const sentAt = deps.net.now();
-  const inFlight: InFlight = { hash, nonce, roundId: job.target, sentAt, kind: job.kind };
-  const extra: Partial<Meta> = job.countPoolRefund ? { poolRefundsSent: [...meta.poolRefundsSent, sentAt] } : {};
+  const inFlight: InFlight = {
+    hash,
+    nonce,
+    roundId: job.target,
+    sentAt,
+    kind: job.kind,
+    ...(cfg.onFallback ? { via: 'fallback' as const } : {}),
+    ...(cfg.nodeId ? { node: cfg.nodeId } : {}),
+    raw,
+  };
+  // The record makes the send durable, so it resets the held-back count too: a run that dies after it and before its
+  // commit has still sent (adversary on 19850ff).
+  const extra: Partial<Meta> = { heldBack: 0, ...(job.countPoolRefund ? { poolRefundsSent: [...meta.poolRefundsSent, sentAt] } : {}) };
   // A replacement supersedes the record of the transaction the node lost: that one failed, so count it now,
   // when the replacement at its nonce is recorded (and not before, adversary on 5ed962d).
   const replaced = meta.replaceNonce !== undefined ? meta.inFlight : null;

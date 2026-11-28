@@ -19,6 +19,8 @@ export interface Env {
   REFUND_BREAKER_RESET?: string;
   KEEPER_ADDRESS: string;
   RPC_URL: string;
+  /// Secret (an Alchemy URL carries its key): used for a whole run after a run that ended in an RPC failure.
+  RPC_FALLBACK_URL?: string;
   DATASTREAMS_URL: string;
   DRY_RUN?: string;
   KEEPER_PRIVATE_KEY: string;
@@ -27,10 +29,16 @@ export interface Env {
   HEALTHCHECKS_PING_URL: string;
 }
 
-/// A run that starts must finish well inside the cron period and the lease.
-const RUN_BUDGET_MS = 40_000;
-/// T0.1c keeper bound: at most 10 requests per round; one round per run, plus the Healthchecks ping.
-const MAX_REQUESTS = 11;
+/// A run that starts must finish well inside the cron period and the lease (LEASE_MS 50 s, taken after this clock
+/// starts, so at least 5 s is left for the commit). 45 s, not 40 s, since run.ts keeps a full request timeout in hand
+/// before signing: with 40 s that reserve stopped settlements at answer times production handled (adversary on 52b73f2).
+const RUN_BUDGET_MS = 45_000;
+/// Requests one run may make through `net` (the Healthchecks ping uses its own fetch). One JSON-RPC call per request
+/// since 2026-11-03 (src/rpc.ts), so the worst path is 17: an earlier transaction's receipt, nonce, by-hash and
+/// pending nonce (4) and the other provider's by-hash when it was sent again there (1), the due reads (2), the close
+/// times (1), two reports (2), the pre-send reads (6) and the send (1). It was 11 (T0.1c: 10 a round) while calls went
+/// as array batches.
+const MAX_REQUESTS = 17;
 
 function address(raw: string | undefined, label: string): Hex {
   if (!raw) throw new Error(`${label} is not set`);
@@ -49,7 +57,14 @@ function required(raw: string | undefined, label: string): string {
 
 function https(raw: string | undefined, label: string): string {
   const v = required(raw, label).replace(/\/$/, '');
-  if (new URL(v).protocol !== 'https:') throw new Error(`${label} must be HTTPS`);
+  let protocol: string;
+  try {
+    protocol = new URL(v).protocol;
+  } catch {
+    // The runtime's own message can quote the value, and RPC_FALLBACK_URL carries a provider key.
+    throw new Error(`${label} is not a valid URL`);
+  }
+  if (protocol !== 'https:') throw new Error(`${label} must be HTTPS`);
   return v;
 }
 
@@ -74,6 +89,7 @@ export function readEnv(env: Env): { cfg: RunConfig; key: Hex } {
     breakerResetAt: breakerReset(env.REFUND_BREAKER_RESET),
     keeperAddress,
     rpcUrl: https(env.RPC_URL, 'RPC_URL'),
+    fallbackRpcUrl: env.RPC_FALLBACK_URL?.trim() ? https(env.RPC_FALLBACK_URL, 'RPC_FALLBACK_URL') : null,
     datastreamsUrl: https(env.DATASTREAMS_URL, 'DATASTREAMS_URL'),
     datastreamsKey: required(env.DATASTREAMS_API_KEY, 'DATASTREAMS_API_KEY'),
     datastreamsSecret: required(env.DATASTREAMS_API_SECRET, 'DATASTREAMS_API_SECRET'),
