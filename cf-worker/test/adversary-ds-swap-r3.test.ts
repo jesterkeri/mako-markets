@@ -24,6 +24,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import fixture from './fixtures/fixture-btcusd-1789529160.json';
 import { makoAbi } from '../src/abi';
+import { viaMulticall } from './multicall-fake';
 import { runResolver, type Env } from '../src/index';
 
 const CLOSE = Number(fixture.observationsTimestamp);
@@ -75,14 +76,16 @@ function market(id: bigint) {
 function makoAnswer(m: { id: number; method: string; params?: unknown[] }) {
   if (m.method === 'eth_chainId') return { jsonrpc: '2.0', id: m.id, result: '0x279f' };
   if (m.method !== 'eth_call') return { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: `stub: ${m.method}` } };
-  const call = (m.params![0] as { data: Hex }).data;
-  const d = decodeFunctionData({ abi: makoAbi, data: call });
-  const result =
-    d.functionName === 'owner' || d.functionName === 'resolver'
+  const result = viaMulticall(m.params![0] as { to?: string; data: Hex }, (call) => {
+    const d = decodeFunctionData({ abi: makoAbi, data: call });
+    return (
+      d.functionName === 'owner' || d.functionName === 'resolver'
       ? encodeFunctionResult({ abi: makoAbi, functionName: d.functionName, result: resolverAddr })
       : d.functionName === 'nextMarketId'
         ? encodeFunctionResult({ abi: makoAbi, functionName: 'nextMarketId', result: MARKET_COUNT })
-        : encodeFunctionResult({ abi: makoAbi, functionName: 'getMarket', result: market((d.args as [bigint])[0]) as never });
+        : encodeFunctionResult({ abi: makoAbi, functionName: 'getMarket', result: market((d.args as [bigint])[0]) as never })
+    );
+  });
   return { jsonrpc: '2.0', id: m.id, result };
 }
 
@@ -105,7 +108,8 @@ async function stubFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
     return json({ report: { feedID: fixture.feedID, observationsTimestamp: CLOSE, fullReport: fixture.fullReport } });
   }
   const body = JSON.parse(String(init?.body));
-  if (url === MAKO_RPC) return json(Array.isArray(body) ? body.map(makoAnswer) : makoAnswer(body));
+  // as the public Monad RPC answers since 2026-11-03: single calls only, any array body is refused
+  if (url === MAKO_RPC) return Array.isArray(body) ? new Response('Restricted JSON RPC method', { status: 403 }) : json(makoAnswer(body));
   if (url.startsWith('https://testnet-rpc.monad.xyz') || url.startsWith('https://monad-testnet.g.alchemy.com') || url.startsWith('https://rpc.ankr.com/monad_testnet')) return json(verifyAnswer(body));
   throw new Error(`stub: unexpected request to ${url}`);
 }
@@ -167,6 +171,8 @@ describe('adversary r3: the rotation stride resets when the eligible count shrin
     const r = await runUntilSettled(118n, 12);
     expect(r.settledInRun).not.toBeNull();
     expect(r.settledInRun!).toBeLessThanOrEqual(12);
-    expect(r.settledInRun).toBe(6); // the observed worst case for this scenario, pinned so a regression shows
+    // Pinned so a regression shows. Was 6; 2 since fix/resolver-no-batch: the first slow pool of each minute holds one of
+    // the two Data Streams turns (src/index.ts, after adversary r3 on b52c114), and here that is pool 118 at minute 2.
+    expect(r.settledInRun).toBe(2);
   }, 300_000);
 });

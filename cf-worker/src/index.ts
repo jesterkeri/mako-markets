@@ -38,6 +38,7 @@ import {
   hexToString,
   type Address,
   type Hex,
+  type Abi,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { makoAbi } from './abi';
@@ -126,6 +127,23 @@ export interface Env {
 }
 
 const RECEIPT_TIMEOUT_MS = 45_000;
+/// A tick ends within TICK_BUDGET_MS of its scheduled time, inside the one-minute cron, so ticks do not overlap (Codex
+/// RESOLVER_NO_BATCH R1 F1). The receipt wait is cut to the time left; a receipt timeout is already safe across ticks
+/// (sendOnce, src/settlement.ts). Every request ends by the deadline (tickFetch), but viem still waits its own retry
+/// backoff (150 + 300 + 600 ms) for a call cut off there, so the bound is TICK_BUDGET_MS + TICK_OVERRUN_MS, 51.05 s,
+/// still inside the 60 s cron (Codex RESOLVER_NO_BATCH R2 F1).
+const TICK_BUDGET_MS = 50_000;
+/// viem's default retry backoff for a call in flight at the deadline: 3 retries of 150 * 2^n ms, each failing at once.
+export const TICK_OVERRUN_MS = 1_050;
+/// No new market work starts with less than this left: the finalized re-read, both nonce reads and the send.
+const TICK_MIN_LEFT_MS = 15_000;
+/// Gap between two call starts on the chain RPC: about 4.8 calls a second, so this Worker, the keeper and one
+/// five-minute Worker (they run on different minutes) together stay near 14.3, under the public RPC's ~15 items a second
+/// with margin for timer rounding (Codex WORKERS_NO_BATCH R1 F2, Joshua 2026-11-04 "stagger + slower pacing"; 210
+/// rather than 200 ms on Codex's follow-up, since 3 x 5 a second is exactly 15).
+export const RPC_CALL_SPACING_MS = 210;
+/// Multicall3, at the same address on Monad testnet as on every EVM chain (keeper and watchdog read through it too).
+const MULTICALL3 = '0xcA11bde05977b3631167028862bE2a173976CA11';
 
 // Upstream statuses that mean "the event will not produce a valid result
 // on its originally scheduled date" → auto-refund without waiting for the
@@ -573,10 +591,10 @@ function shortErrorMessage(e: unknown): string {
 const MAKO_USER_AGENT =
   'mako-auto-resolver/1.0 (+https://github.com/jesterkeri/mako-markets)';
 
-async function fetchPrices(): Promise<PriceMap> {
+async function fetchPrices(fetchFn: typeof fetch): Promise<PriceMap> {
   try {
     const ids = CRYPTO_SYMBOLS.map((s) => COINGECKO_ID_BY_SYMBOL[s]).join(',');
-    const res = await fetch(
+    const res = await fetchFn(
       `https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd`,
       { headers: { Accept: 'application/json', 'User-Agent': MAKO_USER_AGENT } },
     );
@@ -631,7 +649,7 @@ type PythHermesResponse = {
   }>;
 };
 
-async function fetchPythPrices(): Promise<PythPriceMap> {
+async function fetchPythPrices(fetchFn: typeof fetch): Promise<PythPriceMap> {
   const out: PythPriceMap = new Map();
   try {
     const ids = getPythPriceIds();
@@ -640,7 +658,7 @@ async function fetchPythPrices(): Promise<PythPriceMap> {
     // return the wrong response shape (an empty parsed[]). Build
     // the query string explicitly.
     const qs = ids.map((id) => `ids%5B%5D=${id}`).join('&');
-    const res = await fetch(`${PYTH_HERMES_BASE}?${qs}`, {
+    const res = await fetchFn(`${PYTH_HERMES_BASE}?${qs}`, {
       headers: { Accept: 'application/json', 'User-Agent': MAKO_USER_AGENT },
     });
     if (!res.ok) {
@@ -732,6 +750,7 @@ function derivePriceFeedOutcome(
 }
 
 async function fetchFootballResult(
+  fetchFn: typeof fetch,
   matchId: string,
   cache: Map<string, FootballFetchResult>,
   apiKey: string | undefined,
@@ -743,7 +762,7 @@ async function fetchFootballResult(
   if (cached) return cached;
 
   try {
-    const res = await fetch(`https://api.football-data.org/v4/matches/${matchId}`, {
+    const res = await fetchFn(`https://api.football-data.org/v4/matches/${matchId}`, {
       headers: { 'X-Auth-Token': apiKey, Accept: 'application/json', 'User-Agent': MAKO_USER_AGENT },
     });
 
@@ -777,6 +796,7 @@ async function fetchFootballResult(
 }
 
 async function fetchFootballMatchesAroundDate(
+  fetchFn: typeof fetch,
   centerDate: string,
   cache: Map<string, FootballSearchMatch[]>,
   apiKey: string | undefined,
@@ -789,7 +809,7 @@ async function fetchFootballMatchesAroundDate(
   if (cache.has(cacheKey)) return cache.get(cacheKey) ?? [];
 
   try {
-    const res = await fetch(
+    const res = await fetchFn(
       `https://api.football-data.org/v4/competitions/PL/matches?status=FINISHED&dateFrom=${dateFrom}&dateTo=${dateTo}`,
       { headers: { 'X-Auth-Token': apiKey, Accept: 'application/json', 'User-Agent': MAKO_USER_AGENT } },
     );
@@ -838,6 +858,7 @@ async function fetchFootballMatchesAroundDate(
 }
 
 async function findFootballResultByQuestionFallback(
+  fetchFn: typeof fetch,
   market: Market,
   parsed: FootballOracleRef,
   cache: Map<string, FootballSearchMatch[]>,
@@ -847,7 +868,7 @@ async function findFootballResultByQuestionFallback(
   if (!teams) return null;
 
   const centerDate = formatUtcDate(market.closeTime);
-  const candidates = await fetchFootballMatchesAroundDate(centerDate, cache, apiKey);
+  const candidates = await fetchFootballMatchesAroundDate(fetchFn, centerDate, cache, apiKey);
   if (candidates.length === 0) return null;
 
   const matches = candidates.filter(
@@ -874,6 +895,7 @@ async function findFootballResultByQuestionFallback(
 }
 
 async function fetchNbaGameCache(
+  fetchFn: typeof fetch,
   cache: Map<number, BasketballGameResult>,
   state: NbaFetchState,
   apiKey: string | undefined,
@@ -894,7 +916,7 @@ async function fetchNbaGameCache(
 
   try {
     const url = `https://api.balldontlie.io/v1/games?start_date=${startStr}&end_date=${endStr}&per_page=100`;
-    const res = await fetch(url, {
+    const res = await fetchFn(url, {
       headers: { Authorization: apiKey, Accept: 'application/json', 'User-Agent': MAKO_USER_AGENT },
     });
     if (!res.ok) {
@@ -929,6 +951,7 @@ async function fetchNbaGameCache(
 /// eligible); every other failure is treated as transient so a stale
 /// market keeps waiting instead of being wrongly refunded.
 async function fetchNbaGameById(
+  fetchFn: typeof fetch,
   cache: Map<number, BasketballGameResult>,
   state: NbaFetchState,
   apiKey: string,
@@ -939,7 +962,7 @@ async function fetchNbaGameById(
   state.byIdAttempted.add(gameId);
   state.byIdBudget--;
   try {
-    const res = await fetch(`https://api.balldontlie.io/v1/games/${gameId}`, {
+    const res = await fetchFn(`https://api.balldontlie.io/v1/games/${gameId}`, {
       headers: { Authorization: apiKey, Accept: 'application/json', 'User-Agent': MAKO_USER_AGENT },
     });
     if (res.status === 404) {
@@ -1021,7 +1044,50 @@ function validateEnv(env: Env): {
   };
 }
 
-export async function runResolver(env: Env): Promise<void> {
+/// The main loop's market order: every id not in `slow` ascending, then the `slow` ids (ascending) starting from the
+/// first one at or after a cursor that walks the id space one id a minute, modulo `span`, the smallest power of two at
+/// or above `count`. The cursor never depends on which pools are slow, so pools joining or leaving the slow set cannot
+/// keep it from any pool (Codex RESOLVER_NO_BATCH R2 F2): a pool that stays slow is first among them at least once in
+/// any `span` consecutive minutes in which `count` (nextMarketId, which only grows) stays within one power of two.
+export function tickOrder(count: number, slow: readonly number[], nowMs: number): number[] {
+  const slowSet = new Set(slow);
+  let span = 1;
+  while (span < count) span *= 2;
+  const cursor = Math.floor(nowMs / 60_000) % span;
+  const at = slow.findIndex((id) => id >= cursor);
+  const turn = at === -1 ? 0 : at;
+  return [...Array.from({ length: count }, (_, i) => i).filter((i) => !slowSet.has(i)), ...slow.slice(turn), ...slow.slice(0, turn)];
+}
+
+export async function runResolver(env: Env, startedAt: number = Date.now()): Promise<void> {
+  const deadline = startedAt + TICK_BUDGET_MS;
+  // Every request this tick makes ends by the deadline: the budget only gates new work, and provider fetches had no
+  // timeout while viem's retries held a send about 40 s past it (adversary on 04f52bc). Past the deadline a request
+  // fails at once, so viem's retries cost only their backoff. Every caller treats a failed request as transient.
+  // viem waits out a Retry-After header with no cap before its retry (adversary on 6668b66: 30 s held the tick to 59 s),
+  // so a longer one is cut to the whole seconds left: the retry then lands at the deadline and fails at once.
+  const tickFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const left = deadline - Date.now();
+    if (left <= 0) throw new Error('tick deadline passed');
+    const cap = AbortSignal.timeout(left);
+    const res = await fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, cap]) : cap });
+    const wait = Number.parseInt(res.headers.get('Retry-After') ?? '', 10);
+    const leftS = Math.max(0, Math.floor((deadline - Date.now()) / 1000));
+    if (!(wait > leftS)) return res;
+    const headers = new Headers(res.headers);
+    headers.set('Retry-After', String(leftS));
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  }) as typeof fetch;
+  // Chain RPC calls start RPC_CALL_SPACING_MS apart, concurrent ones included (each takes the next slot before it
+  // waits). A wait never runs past the deadline; a call whose slot lies beyond it fails there at once (tickFetch).
+  let nextRpcSlot = 0;
+  const rpcFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const slot = Math.max(Date.now(), nextRpcSlot);
+    nextRpcSlot = slot + RPC_CALL_SPACING_MS;
+    const wait = Math.min(slot - Date.now(), deadline - Date.now());
+    if (wait > 0) await new Promise<void>((r) => setTimeout(r, wait));
+    return tickFetch(input, init);
+  }) as typeof fetch;
   const cfg = validateEnv(env);
   // Crypto price source (src/crypto-datastreams.ts). Data Streams credentials are read here and never logged.
   const crypto = readCryptoPriceSource(env.CRYPTO_PRICE_SOURCE);
@@ -1033,11 +1099,11 @@ export async function runResolver(env: Env): Promise<void> {
   const dsDeps: DsDeps | null =
     dsWanted && dsKey && dsSecret && pair
       ? {
-          fetchImpl: (i, x) => fetch(i, x),
+          fetchImpl: tickFetch,
           base: env.DATASTREAMS_URL?.trim() || DEFAULT_DATASTREAMS_URL,
           creds: { apiKey: dsKey, secret: dsSecret },
-          providers: [httpEthCall(pair[0]), httpEthCall(pair[1])],
-          finalized: () => agreedFinalized((i, x) => fetch(i, x), pair, Date.now()),
+          providers: [httpEthCall(pair[0], tickFetch), httpEthCall(pair[1], tickFetch)],
+          finalized: () => agreedFinalized(tickFetch, pair, Date.now()),
           verifiedBy: pair.map((u) => new URL(u).hostname),
           now: () => Date.now(),
         }
@@ -1062,21 +1128,27 @@ export async function runResolver(env: Env): Promise<void> {
   } as const;
 
   const account = privateKeyToAccount(cfg.adminKey);
-  // batch: true → viem groups JSON-RPC calls into a single HTTP request
-  // (array body), drastically reducing the number of HTTP hits we make on
-  // Monad testnet's 15 req/sec rate limiter. Without this, scanning 30
-  // markets blasts 30 sequential eth_calls and ~17 of them get 429'd.
+  // No JSON-RPC batching: with `batch: true` viem sends EVERY request as an array body, even a single call, and the
+  // public Monad RPC refuses array bodies (403 "Restricted JSON RPC method", seen 2026-11-03), which stopped every
+  // tick at the authorization check. The rate limit counts items, not HTTP requests, so the paced scan below keeps
+  // the same load either way.
   const walletClient = createWalletClient({
     account,
     chain: monadTestnet,
-    transport: http(cfg.rpcUrl, { batch: true }),
+    transport: http(cfg.rpcUrl, { fetchFn: rpcFetch }),
   });
   const publicClient = createPublicClient({
     chain: monadTestnet,
-    transport: http(cfg.rpcUrl, { batch: true }),
+    transport: http(cfg.rpcUrl, { fetchFn: rpcFetch }),
   });
 
   const ts = new Date().toISOString().slice(11, 19);
+  const outOfTime = (where: string): boolean => {
+    const left = deadline - Date.now();
+    if (left >= TICK_MIN_LEFT_MS) return false;
+    console.warn(`[${ts}] tick budget: ${Math.max(0, left)} ms left at ${where}; the rest waits for the next tick`);
+    return true;
+  };
 
   // Banner — logs ONLY the public address, never the private key.
   console.log(
@@ -1146,38 +1218,33 @@ export async function runResolver(env: Env): Promise<void> {
   };
   const nowSec = BigInt(Math.floor(Date.now() / 1000));
 
-  // Pre-fetch markets in small parallel chunks, pausing between each. viem's
-  // `batch: true` on the transport does NOT batch JSON-RPC array bodies
-  // against Monad's public RPC in practice (verified 2026-04-21: batch:true
-  // + Promise.allSettled produced MORE rate-limit failures, not fewer, so
-  // each request goes out as its own HTTP hit). Monad testnet enforces
-  // ~15 req/sec; sending 5 in parallel every 500ms keeps us at ~10 req/sec
-  // worst case, well under the limit, without needing multicall3 or an
-  // alternative provider. Tradeoff: ~3s added to tick latency for 30
-  // markets, which is fine when cron fires every 60s.
-  //
-  // Uses allSettled so a single getMarket failure (decoding, ABI drift,
-  // transient corruption) doesn't tank the whole tick.
+  // Read the markets 50 at a time through Multicall3 (one eth_call each, never an array body: the public Monad RPC
+  // refuses those since 2026-11-03), pausing after every chunk. 200 markets are 4 calls, so the scan stays a few seconds
+  // as the market count grows, inside the tick budget; the per-market paced scan this replaces took 20 s at 200 markets
+  // and would have left no time to send from about 350 (Codex RESOLVER_NO_BATCH R1 F1). allowFailure keeps one bad
+  // market from failing the rest; a failed call marks only its own chunk unread for this tick.
   const countNum = Number(count);
-  const READ_CHUNK_SIZE = 5;
+  const READ_CHUNK_SIZE = 50;
   const READ_CHUNK_DELAY_MS = 500;
   const marketResults: PromiseSettledResult<Market>[] = [];
   for (let start = 0; start < countNum; start += READ_CHUNK_SIZE) {
-    const end = Math.min(start + READ_CHUNK_SIZE, countNum);
-    const chunk = await Promise.allSettled(
-      Array.from({ length: end - start }, (_, j) =>
-        publicClient.readContract({
-          address: cfg.makoAddress,
-          abi: makoAbi,
-          functionName: 'getMarket',
-          args: [BigInt(start + j)],
-        }) as Promise<Market>,
-      ),
-    );
-    marketResults.push(...chunk);
-    if (end < countNum) {
-      await new Promise<void>((r) => setTimeout(r, READ_CHUNK_DELAY_MS));
+    if (outOfTime(`the scan, market ${start} of ${countNum}; nothing is sent this tick`)) return;
+    const ids = Array.from({ length: Math.min(READ_CHUNK_SIZE, countNum - start) }, (_, j) => BigInt(start + j));
+    try {
+      const reads = await publicClient.multicall({
+        multicallAddress: MULTICALL3,
+        batchSize: 0, // one eth_call per chunk: viem would otherwise split it by calldata size and send the parts at once
+        allowFailure: true,
+        contracts: ids.map((id) => ({ address: cfg.makoAddress, abi: makoAbi as Abi, functionName: 'getMarket', args: [id] })),
+      });
+      for (const r of reads)
+        marketResults.push(r.status === 'success' ? { status: 'fulfilled', value: r.result as unknown as Market } : { status: 'rejected', reason: r.error });
+    } catch (e) {
+      for (let k = 0; k < ids.length; k++) marketResults.push({ status: 'rejected', reason: e });
     }
+    // Never past the deadline: after a chunk cut off there, the tick ends at once (Codex RESOLVER_NO_BATCH R2 F1).
+    const pause = Math.min(READ_CHUNK_DELAY_MS, deadline - Date.now());
+    if (pause > 0) await new Promise<void>((r) => setTimeout(r, pause));
   }
 
   // Decide every market up front (src/settlement.ts). One-sided pools and
@@ -1205,10 +1272,24 @@ export async function runResolver(env: Env): Promise<void> {
   const rwaEligibleIdx = (r: PromiseSettledResult<Market>, idx: number): boolean =>
     fetchable(r, idx) && isRwaType(r.value.mType) && rwaDsEligible(r.value.mType, r.value.oracleRef);
   const indicesWhere = (pred: (r: PromiseSettledResult<Market>, idx: number) => boolean) => marketResults.flatMap((r, idx) => (pred(r, idx) ? [idx] : []));
-  const dsTurn = dsTurns(
-    indicesWhere((r, idx) => (crypto.source === 'datastreams' && cryptoEligibleIdx(r, idx)) || (rwa.source === 'datastreams' && rwaEligibleIdx(r, idx))),
-    Date.now(),
+  // The main loop's order: pools whose decision needs its own upstream request (a match, a game, a Data Streams report)
+  // go last, rotated one place a minute, so pools that never settle but cost time every tick cannot keep the 50 s
+  // budget from the pools after them (adversary on 6668b66). The slow set is chosen by type, not by this minute's Data
+  // Streams turn (adversary on b52c114), and the rotation walks the id space, not this list (Codex R2 F2; tickOrder
+  // states the bound). The first slow pool, if it settles on Data Streams, always holds one of the turns.
+  const slowIdx = indicesWhere(
+    (r, idx) =>
+      fetchable(r, idx) &&
+      (r.value.mType === MarketType.FOOTBALL ||
+        r.value.mType === MarketType.BASKETBALL ||
+        (crypto.source !== 'coingecko' && cryptoEligibleIdx(r, idx)) ||
+        (rwa.source !== 'pyth' && rwaEligibleIdx(r, idx))),
   );
+  const order = tickOrder(marketResults.length, slowIdx, startedAt);
+  const liveDs = indicesWhere((r, idx) => (crypto.source === 'datastreams' && cryptoEligibleIdx(r, idx)) || (rwa.source === 'datastreams' && rwaEligibleIdx(r, idx)));
+  const lead = slowIdx.length > 0 && liveDs.includes(order[order.length - slowIdx.length]) ? order[order.length - slowIdx.length] : null;
+  const dsTurn = dsTurns(liveDs.filter((idx) => idx !== lead), Date.now(), lead === null ? DS_PER_TICK : DS_PER_TICK - 1);
+  if (lead !== null) dsTurn.add(lead);
   const cryptoShadowTurn = dsTurns(crypto.source === 'datastreams-shadow' ? indicesWhere(cryptoEligibleIdx) : [], Date.now());
   const rwaShadowTurn = dsTurns(rwa.source === 'datastreams-shadow' ? indicesWhere(rwaEligibleIdx) : [], Date.now(), 1);
   const needsPyth = rwa.source !== 'datastreams' && needsData([MarketType.FOREX, MarketType.COMMODITIES, MarketType.STOCKS]);
@@ -1244,7 +1325,7 @@ export async function runResolver(env: Env): Promise<void> {
     waitForReceipt: async (hash) => {
       let timer: ReturnType<typeof setTimeout> | null = null;
       const timeout = new Promise<'timeout'>((resolve) => {
-        timer = setTimeout(() => resolve('timeout'), RECEIPT_TIMEOUT_MS);
+        timer = setTimeout(() => resolve('timeout'), Math.max(0, Math.min(RECEIPT_TIMEOUT_MS, deadline - Date.now())));
       });
       try {
         const r = await Promise.race([publicClient.waitForTransactionReceipt({ hash }), timeout]);
@@ -1275,6 +1356,7 @@ export async function runResolver(env: Env): Promise<void> {
     const action = actions[Number(i)];
     if (readResult.status !== 'fulfilled') continue;
     if (action !== 'resolve_one_sided' && action !== 'force_refund') continue;
+    if (outOfTime(`market ${i} (no-data pass)`)) break;
     const result = await runNoDataAction(keeperIo, keeperTick, i, action);
     if (result === 'sent' || result === 'dry_run') {
       if (action === 'force_refund') forceRefunds++;
@@ -1293,8 +1375,8 @@ export async function runResolver(env: Env): Promise<void> {
   // called.
   const canStillSend = canSend(keeperTick.gate) && !walletOutOfFunds;
   const [prices, pythPrices] = await Promise.all([
-    needsCoinGecko && canStillSend ? fetchPrices() : Promise.resolve<PriceMap>({}),
-    needsPyth && canStillSend ? fetchPythPrices() : Promise.resolve<PythPriceMap>(new Map()),
+    needsCoinGecko && canStillSend ? fetchPrices(tickFetch) : Promise.resolve<PriceMap>({}),
+    needsPyth && canStillSend ? fetchPythPrices(tickFetch) : Promise.resolve<PythPriceMap>(new Map()),
   ]);
   // Banner-shape skip log mirroring `football:skip(no-key)` / `nba:skip(no-key)`
   // at tick start. Pyth has no API key, so the only condition that warrants
@@ -1305,11 +1387,13 @@ export async function runResolver(env: Env): Promise<void> {
   }
 
 
-  for (let i = 0n; i < count; i++) {
+  for (const idx of order) {
+    const i = BigInt(idx);
     if (walletOutOfFunds) {
       console.warn(`[${ts}] wallet out of funds earlier in tick — skipping remaining markets`);
       break;
     }
+    if (outOfTime(`market ${i}`)) break;
 
     scanned++;
 
@@ -1425,11 +1509,12 @@ export async function runResolver(env: Env): Promise<void> {
         continue;
       }
 
-      const primary = await fetchFootballResult(parsed.matchId, footballCache, cfg.footballKey);
+      const primary = await fetchFootballResult(tickFetch, parsed.matchId, footballCache, cfg.footballKey);
       let resolvedResult: FootballMatchResult | null =
         primary.kind === 'ok' ? primary.result : null;
       if (!resolvedResult) {
         resolvedResult = await findFootballResultByQuestionFallback(
+          tickFetch,
           market,
           parsed,
           footballSearchCache,
@@ -1482,13 +1567,13 @@ export async function runResolver(env: Env): Promise<void> {
         continue;
       }
 
-      await fetchNbaGameCache(nbaGameCache, nbaFetchState, cfg.balldontlieKey);
+      await fetchNbaGameCache(tickFetch, nbaGameCache, nbaFetchState, cfg.balldontlieKey);
       // The window fetch only sees the last 2 days; a market that
       // stalled longer (key outage, worker downtime) references a game
       // the window can never see again. Fall back to a budgeted
       // per-game lookup so stale games RESOLVE with real scores.
       if (!nbaGameCache.has(parsed.gameId)) {
-        await fetchNbaGameById(nbaGameCache, nbaFetchState, cfg.balldontlieKey, parsed.gameId);
+        await fetchNbaGameById(tickFetch, nbaGameCache, nbaFetchState, cfg.balldontlieKey, parsed.gameId);
       }
       const result = nbaGameCache.get(parsed.gameId);
       if (!result) {
@@ -1788,7 +1873,7 @@ export default {
     ctx: ExecutionContext,
   ): Promise<void> {
     ctx.waitUntil(
-      runResolver(env).catch((error) => {
+      runResolver(env, event.scheduledTime).catch((error) => {
         console.error('[resolver] tick error:', shortErrorMessage(error));
       }),
     );
