@@ -191,13 +191,16 @@ export async function handleRequest(state: DurableObjectState, env: Env, req: Re
     }
     // Removed as refused while this request ran, by any path and at any point after the insert: the account is excluded
     // for a day covering this booking (Codex MATCHER R7 F3, R8 F2/F3, adversary R18/R19). Read and cleared.
-    if (sql.exec(`DELETE FROM refused_drops WHERE seq = ? RETURNING seq`, seq).toArray().length > 0) {
+    // Flagged refused while still in flight counts the same: it is never proposed again and goes at release (adversary
+    // R23); its refused_drops row, written then, is pruned by the tick.
+    const own = sql.exec<{ remove_at_release: number; refused: number }>(`SELECT remove_at_release, refused FROM orders WHERE seq = ?`, seq).toArray()[0];
+    if (sql.exec(`DELETE FROM refused_drops WHERE seq = ? RETURNING seq`, seq).toArray().length > 0 || own?.refused) {
       return json(400, { ok: false, code: 'account_refused', hash: result.hash });
     }
     // `booked`: this booking is on the book now (resting or in flight); removed for another reason (a cancel, a fill,
     // expiry) meanwhile, or flagged to go when its match reports (a cancel, expiry or nonce bump while in flight): false
     // (adversary R22).
-    const booked = sql.exec(`SELECT 1 FROM orders WHERE seq = ? AND remove_at_release = 0`, seq).toArray().length > 0;
+    const booked = own !== undefined && own.remove_at_release === 0;
     return json(200, { ok: true, hash: result.hash, booked, handedOff, handoff });
   }
 

@@ -201,14 +201,15 @@ describe('Codex R8 F3: an order flagged in flight and released before intake ans
     expect(r.json).toMatchObject({ ok: true, booked: false });
   });
 
-  it('control: flagged and still in flight through the answer: stored, booked true', async () => {
+  // Was "stored, booked true" until adversary R23: a booking flagged refused is never proposed again and goes at release.
+  it('flagged and still in flight through the answer: stored until release, answered account_refused', async () => {
     const r = await heldIntake(() => {
       flagBid();
       return { accepted: true };
     });
     expect(await rowAt(BID.hash)).toBeDefined();
-    expect(r.status).toBe(200);
-    expect(r.json).toMatchObject({ ok: true, booked: true });
+    expect(r.status).toBe(400);
+    expect(r.json).toMatchObject({ ok: false, code: 'account_refused' });
   });
 });
 
