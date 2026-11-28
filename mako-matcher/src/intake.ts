@@ -99,7 +99,7 @@ export async function intakeOrder(d: IntakeDeps, rawBody: unknown): Promise<Inta
     } else if (chain.balance < res.shares + remaining) {
       return refuse('insufficient_shares');
     }
-    insertOrder(d.sql, order, hash, signature, chain.fee, chain.filled, d.now());
+    insertOrder(d.sql, order, hash, signature, chain.fee, chain.filled, d.now(), sig.self);
     // The option count never changes after creation; the matcher needs it for set matches.
     setMeta(d.sql, 'n_options', String(chain.market.nOptions));
     // Moved back, never forward: re-reading a block's cancels is harmless (a cancelled hash is refused at intake, and a
@@ -165,9 +165,10 @@ export async function planSignature(d: Pick<IntakeDeps, 'chain' | 'verifyChain'>
   return PLAN({ view: true, registered, from });
 }
 
-async function checkSignature(d: IntakeDeps, o: OrderTuple, hash: Hex, signature: Hex): Promise<{ refusal: Refusal | null; from: bigint | null }> {
+async function checkSignature(d: IntakeDeps, o: OrderTuple, hash: Hex, signature: Hex): Promise<{ refusal: Refusal | null; from: bigint | null; self?: boolean }> {
   const plan = await planSignature(d, o, hash, signature, {}, true);
-  if (plan.refusal || !plan.view) return { refusal: plan.refusal, from: plan.from };
+  // No refusal and no view: the signature recovers the maker (step 1), the only verdict nothing on chain can change.
+  if (plan.refusal || !plan.view) return { refusal: plan.refusal, from: plan.from, self: !plan.refusal };
   // The exchange's own check (the registry and the owner call included), so intake and settlement cannot disagree.
   // A refusal there is C5 when the address has code and signed the Safe's form; for a registered-signer signature the
   // key is stale, replaced or no longer an owner, so it is a bad signature (plan 6.2 step 2, r31 d2).

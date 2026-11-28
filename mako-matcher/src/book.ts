@@ -25,7 +25,10 @@ export const SCHEMA = [
      created_at INTEGER NOT NULL,
      in_flight INTEGER NOT NULL DEFAULT 0,
      refused INTEGER NOT NULL DEFAULT 0,
-     remove_at_release INTEGER NOT NULL DEFAULT 0
+     remove_at_release INTEGER NOT NULL DEFAULT 0,
+     -- 1 when the signature recovers the maker itself (the contract's step 1): no order signer, owner or wallet code can
+     -- change its verdict, so an OrderSignerSet log never re-checks it (adversary on 73fdca8). 0 = re-check it.
+     self_signed INTEGER NOT NULL DEFAULT 0
    )`,
   `CREATE INDEX IF NOT EXISTS orders_maker ON orders (maker)`,
   // Bookings removed because their account is excluded, by `seq` (one booking; never reused). Intake answers from it
@@ -119,10 +122,10 @@ export function openCount(sql: SqlStorage, maker: Hex): number {
   return Number(sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM orders WHERE maker = ?`, maker).one().n);
 }
 
-export function insertOrder(sql: SqlStorage, o: OrderTuple, hash: Hex, signature: Hex, fee: bigint, filled: bigint, now: number): void {
+export function insertOrder(sql: SqlStorage, o: OrderTuple, hash: Hex, signature: Hex, fee: bigint, filled: bigint, now: number, selfSigned = false): void {
   sql.exec(
-    `INSERT INTO orders (hash, maker, salt, market_id, option, is_buy, price, size, expiration, nonce, signature, fee, filled, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO orders (hash, maker, salt, market_id, option, is_buy, price, size, expiration, nonce, signature, fee, filled, created_at, self_signed)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     hash,
     o.maker,
     o.salt.toString(),
@@ -137,6 +140,7 @@ export function insertOrder(sql: SqlStorage, o: OrderTuple, hash: Hex, signature
     fee.toString(),
     filled.toString(),
     now,
+    selfSigned ? 1 : 0,
   );
 }
 

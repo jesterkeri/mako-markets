@@ -20,13 +20,14 @@ function writeQueue(sql: SqlStorage, accounts: Hex[]): void {
   else setMeta(sql, KEY, accounts.join(','));
 }
 
-/// Queues the accounts that have a resting order now (an order booked later is judged by its own intake, on a state
+/// Queues the accounts that have a resting order now whose verdict the chain can change (an order booked later is judged by its own intake, on a state
 /// that includes the log: intake starts the cursor at the block it read before its check).
 export function queueSignerAccounts(sql: SqlStorage, accounts: Iterable<Hex>): void {
   const queue = readQueue(sql);
   for (const a of accounts) {
     if (queue.includes(a)) continue;
-    if (sql.exec(`SELECT 1 FROM orders WHERE maker = ? LIMIT 1`, a).toArray().length > 0) queue.push(a);
+    // Only an order an order signer, owner or wallet code decides: a self-signed one keeps its verdict (book.ts).
+    if (sql.exec(`SELECT 1 FROM orders WHERE maker = ? AND self_signed = 0 LIMIT 1`, a).toArray().length > 0) queue.push(a);
   }
   writeQueue(sql, queue);
 }
