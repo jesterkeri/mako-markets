@@ -76,6 +76,14 @@ export function utcDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+/// Runs `alert` once per reason per UTC day; earlier days' marks are dropped, so they never pile up. Shared by the
+/// settler's holds and its object's unusable-configuration answer (adversary R34).
+export function alertOncePerDay(sql: SqlStorage, nowMs: number, reason: string, alert: () => void): void {
+  const day = utcDay(nowMs);
+  sql.exec(`DELETE FROM meta WHERE k LIKE 'alerted:%' AND substr(k, -10) <> ?`, day);
+  if (sql.exec(`INSERT OR IGNORE INTO meta (k, v) VALUES (?, '1')`, `alerted:${reason}:${day}`).rowsWritten > 0) alert();
+}
+
 export interface TxFields {
   chainId: number;
   nonce: number;
@@ -148,10 +156,7 @@ export class Settler {
   }
   /// One alert per reason per UTC day (a held settler would otherwise alert every tick).
   private alertOnce(reason: string, detail: string) {
-    const key = `alerted:${reason}:${this.today()}`;
-    if (this.meta(key) !== null) return;
-    this.setMeta(key, '1');
-    this.d.alert(reason, detail);
+    alertOncePerDay(this.d.sql, this.d.now(), reason, () => this.d.alert(reason, detail));
   }
 
   hasWork(): boolean {
@@ -639,7 +644,7 @@ export class Settler {
         // In the simulation: hold, and look again next tick; alert on the third in a row.
         const n = Number(this.meta('insufficient_gas_streak') ?? 0) + 1;
         this.setMeta('insufficient_gas_streak', String(n));
-        if (n >= 3) this.d.alert('insufficient_gas_streak', `${n} simulations in a row ended in InsufficientGas`);
+        if (n === 3) this.d.alert('insufficient_gas_streak', `${n} simulations in a row ended in InsufficientGas`);
         return this.finish(p, dropped.length ? { dropped } : {});
       }
       case 'NonceMismatch':

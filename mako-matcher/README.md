@@ -66,7 +66,7 @@ address and the operator key unset (as committed) the settler sends nothing.
 Refusal codes: `bad_request`, `wrong_market`, `bad_expiration`, `expired`, `bad_price`, `bad_size`,
 `size_below_minimum`, `bad_signature`, `signature_too_long` (copy C5), `signature_check_failed` (C5),
 `unsupported_wallet` (C7), `market_not_open`, `market_closed`, `bad_option`, `nonce_mismatch`, `order_cancelled`,
-`order_filled`, `account_refused_today`, `duplicate_order`, `too_many_orders`, `insufficient_cash`,
+`order_filled`, `account_refused_today`, `duplicate_order`, `too_many_orders`, `book_full` (409), `insufficient_cash`,
 `insufficient_shares`; 503: `not_configured`, `chain_read_failed`, `refusal_list_unavailable`.
 
 `400 account_refused` (the account was excluded for a day covering this booking while the request ran) also carries

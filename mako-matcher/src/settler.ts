@@ -12,7 +12,7 @@ import { checkChainId, rpc, type ChainCtx } from './chain';
 import { ConfigError, readConfig, REQUEST_BUDGET_MS } from './config';
 import type { Env } from './env';
 import type { Outcome } from './outcome';
-import { Settler, SETTLER_SCHEMA, utcDay, type SettleDeps } from './settle';
+import { alertOncePerDay, Settler, SETTLER_SCHEMA, utcDay, type SettleDeps } from './settle';
 
 export { SETTLER_SCHEMA as REFUSED_AND_SETTLER_SCHEMA, utcDay };
 
@@ -160,7 +160,9 @@ export class MatcherSettler extends DurableObject<Env> {
       }
       const c = this.core();
       if (!c.ok) {
-        makeAlert(this.ctx.storage.sql, () => Date.now(), (l) => console.log(l))(c.reason, 'the settler sends nothing until this is configured');
+        // once a day, like every other hold: markets hand off every tick while the settler is unconfigured (adversary R34)
+        const sql = this.ctx.storage.sql;
+        alertOncePerDay(sql, Date.now(), c.reason, () => makeAlert(sql, () => Date.now(), (l) => console.log(l))(c.reason, 'the settler sends nothing until this is configured'));
         return json(503, { ok: false, accepted: false, error: c.reason });
       }
       const r = await c.settler.submit(parsed);
