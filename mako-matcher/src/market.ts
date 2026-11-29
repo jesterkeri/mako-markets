@@ -2,7 +2,7 @@
 // serial; the book lives in its SQLite storage. It is reached only through env.MARKET.idFromName(<canonical id>).
 import { DurableObject } from 'cloudflare:workers';
 import type { Hex } from 'viem';
-import { makeAlert, type Alert } from './alerts';
+import { alertEpisode, endEpisode, makeAlert, type Alert } from './alerts';
 import { allOrders, feedOrders, cancelOrder, recordCancel, deleteBelowNonce, deleteExpired, dropRefused, delMeta, getMeta, getOrder, markInFlight, marksOlderThan, migrate, releaseInFlight, setMeta, countOrders } from './book';
 import { applyOutcome, parseOutcome } from './outcome';
 import { blockNumber, checkChainId, ChainError, readLogs, readRefusedRoles, type ChainCtx } from './chain';
@@ -209,8 +209,9 @@ export async function handleRequest(state: DurableObjectState, env: Env, req: Re
         handedOff = r.handedOff;
         handoff = r.answer ?? null;
       }
+      endEpisode(sql, 'match_failed');
     } catch (err) {
-      alert('match_failed', err instanceof Error ? err.name : 'error');
+      alertEpisode(sql, deps.now(), alert, 'match_failed', err instanceof Error ? err.name : 'error');
     }
     // Removed as refused while this request ran, by any path and at any point after the insert: the account is excluded
     // for a day covering this booking (Codex MATCHER R7 F3, R8 F2/F3, adversary R18/R19). Read and cleared.
@@ -359,11 +360,12 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
         }
         for (const a of await syncRefusals(sql, deps)) blocked.add(a);
       } catch (err) {
-        alert('match_read_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'refusal list unreadable');
+        alertEpisode(sql, deps.now(), alert, 'match_read_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'refusal list unreadable');
         setWaiting(taker.seq, true); // it has a match, not yet handed off
         return { handedOff: 0, resumeAt: null, finished: false };
       }
       checked = true;
+      endEpisode(sql, 'match_read_failed');
       // every party of every proposal from here on is a checked maker of `book`; search again without the refused
       if ([p.taker.maker, ...p.makers.map((m) => m.maker)].some((a) => blocked.has(lc(a)))) p = propose(taker, book, opts);
       if (!p) {
@@ -489,15 +491,17 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   let cfg: Config;
   try {
     cfg = readConfig(env);
+    endEpisode(sql, 'not_configured');
   } catch {
-    alert('not_configured', 'the alarm found no usable configuration');
+    alertEpisode(sql, deps.now(), alert, 'not_configured', 'the alarm found no usable configuration');
     await state.storage.setAlarm(deps.now() + TICK_MS);
     return;
   }
   try {
     await readCancels(state, cfg, deps);
+    endEpisode(sql, 'log_read_failed');
   } catch (err) {
-    alert('log_read_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'error');
+    alertEpisode(sql, deps.now(), alert, 'log_read_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'error');
   }
   await releaseStaleMarks(sql, deps, alert);
   // Every tick, idle or not, so each market drops a refused account's orders within one tick of the refusal, whether or
@@ -505,14 +509,16 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   // reads again and proposes nothing without it.
   try {
     await syncRefusals(sql, deps);
+    endEpisode(sql, 'refusal_list_unreadable');
   } catch {
-    alert('refusal_list_unreadable', 'the settler refusal list could not be read; refused accounts are not dropped this tick');
+    alertEpisode(sql, deps.now(), alert, 'refusal_list_unreadable', 'the settler refusal list could not be read; refused accounts are not dropped this tick');
   }
   if (countOrders(sql) > 0) {
     try {
       await spreadPass(state, cfg, deps, alert);
+      endEpisode(sql, 'match_failed');
     } catch (err) {
-      alert('match_failed', err instanceof Error ? err.name : 'error');
+      alertEpisode(sql, deps.now(), alert, 'match_failed', err instanceof Error ? err.name : 'error');
     }
     await state.storage.setAlarm(deps.now() + TICK_MS);
   } else {
