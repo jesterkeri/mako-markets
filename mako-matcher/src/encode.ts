@@ -21,6 +21,9 @@ export interface WireProposal {
   makers: Rec[];
   fills: string[];
   takerFill: string;
+  /// The market's trading close (s) as the market object read it on chain; the settler sends nothing EXPIRY_MARGIN_S
+  /// or less before it (adversary R32). Absent: not checked.
+  tradingClose?: string;
 }
 
 const U256 = (1n << 256n) - 1n;
@@ -49,7 +52,11 @@ export function parseProposal(b: unknown): WireProposal | null {
   if (!taker || !Array.isArray(p.makers) || !Array.isArray(p.fills) || p.makers.length === 0 || p.makers.length !== p.fills.length) return null;
   const makers = p.makers.map(parseRec);
   if (makers.some((m) => m === null) || !p.fills.every((f) => canonicalUint(f, U256) !== null)) return null;
-  return { kind: p.kind, marketId: p.marketId as string, taker, makers: makers as Rec[], fills: p.fills as string[], takerFill: p.takerFill as string };
+  if (p.tradingClose !== undefined && canonicalUint(p.tradingClose, U256) === null) return null;
+  return {
+    kind: p.kind, marketId: p.marketId as string, taker, makers: makers as Rec[], fills: p.fills as string[], takerFill: p.takerFill as string,
+    ...(p.tradingClose !== undefined ? { tradingClose: p.tradingClose as string } : {}),
+  };
 }
 
 export function toTuple(o: Rec['order']): OrderTuple {

@@ -107,6 +107,8 @@ export async function intakeOrder(d: IntakeDeps, rawBody: unknown): Promise<Inta
     insertOrder(d.sql, order, hash, signature, chain.fee, filled, d.now(), true);
     // The option count never changes after creation; the matcher needs it for set matches.
     setMeta(d.sql, 'n_options', String(chain.market.nOptions));
+    // the close read on chain, so matching stops EXPIRY_MARGIN_S before it and the settler can check it (adversary R32)
+    setMeta(d.sql, 'trading_close', chain.market.tradingClose.toString());
     // Moved back, never forward: re-reading a block's cancels is harmless (a cancelled hash is refused at intake, and a
     // live order's nonce is at least any logged one), skipping one is not.
     const cur = getMeta(d.sql, 'log_cursor');

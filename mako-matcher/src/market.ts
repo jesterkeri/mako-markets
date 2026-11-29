@@ -7,7 +7,7 @@ import { allOrders, feedOrders, cancelOrder, deleteBelowNonce, deleteExpired, dr
 import { applyOutcome, parseOutcome } from './outcome';
 import { blockNumber, checkChainId, ChainError, readLogs, readRefusedRoles, type ChainCtx } from './chain';
 import { readBody } from './body';
-import { STALE_MARK_MS, REFUSED_DROP_KEEP_MS, LOG_CHUNK_BLOCKS, MAX_LOG_CHUNKS_PER_TICK, ConfigError, readConfig, REQUEST_BUDGET_MS, ROLE_CHUNK, TICK_MS, TICK_WORK, IDLE_RECHECK_MS, type Config } from './config';
+import { EXPIRY_MARGIN_S, STALE_MARK_MS, REFUSED_DROP_KEEP_MS, LOG_CHUNK_BLOCKS, MAX_LOG_CHUNKS_PER_TICK, ConfigError, readConfig, REQUEST_BUDGET_MS, ROLE_CHUNK, TICK_MS, TICK_WORK, IDLE_RECHECK_MS, type Config } from './config';
 import type { Env } from './env';
 import { buildFeed } from './feed';
 import { utcDay } from './settle';
@@ -262,7 +262,7 @@ async function ensureAlarm(state: DurableObjectState, deps: MarketDeps): Promise
   if ((await state.storage.getAlarm()) === null) await state.storage.setAlarm(deps.now() + TICK_MS);
 }
 
-function serialize(p: Proposal) {
+function serialize(p: Proposal, tradingClose: string | null) {
   const rec = (o: Proposal['taker']) => ({
     hash: o.hash,
     signature: o.signature,
@@ -286,6 +286,7 @@ function serialize(p: Proposal) {
     makers: p.makers.map(rec),
     fills: p.fills.map((f) => f.toString()),
     takerFill: p.takerFill.toString(),
+    ...(tradingClose !== null ? { tradingClose } : {}),
   };
 }
 
@@ -321,6 +322,10 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
   const takers = (takerSeqs === null ? book : book.filter((o) => o.waiting || takerSeqs.includes(o.seq))).sort((a, b) => a.seq - b.seq);
   const setWaiting = (seq: number, on: boolean) => sql.exec(`UPDATE orders SET waiting = ? WHERE seq = ?`, on ? 1 : 0, seq);
   const nOptions = Number(getMeta(sql, 'n_options') ?? 0);
+  // Nothing is proposed EXPIRY_MARGIN_S or less before trading closes: the call could land after it and revert
+  // TradingClosed at the operator's cost (adversary R32).
+  const close = getMeta(sql, 'trading_close');
+  if (close !== null && BigInt(nowS + EXPIRY_MARGIN_S) >= BigInt(close)) return { handedOff: 0, resumeAt: null, finished: true };
   if (takers.length === 0 || nOptions < 2) return { handedOff: 0, resumeAt: null, finished: true };
   // A stopped market matches nothing until a person restarts it (plan 6.2).
   if (getMeta(sql, 'stopped') !== null) return { handedOff: 0, resumeAt: null, finished: false };
@@ -390,7 +395,7 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
     let answer: HandoffAnswer = 'unknown';
     let reason: string | undefined;
     try {
-      const a = await deps.settle(serialize(p));
+      const a = await deps.settle(serialize(p, getMeta(sql, 'trading_close')));
       answer = a.accepted ? 'accepted' : 'refused';
       reason = a.reason;
     } catch {
