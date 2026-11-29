@@ -3,7 +3,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Hex } from 'viem';
 import { makeAlert, type Alert } from './alerts';
-import { allOrders, feedOrders, cancelOrder, deleteBelowNonce, deleteExpired, dropRefused, delMeta, getMeta, getOrder, markInFlight, marksOlderThan, migrate, releaseInFlight, setMeta, countOrders } from './book';
+import { allOrders, feedOrders, cancelOrder, recordCancel, deleteBelowNonce, deleteExpired, dropRefused, delMeta, getMeta, getOrder, markInFlight, marksOlderThan, migrate, releaseInFlight, setMeta, countOrders } from './book';
 import { applyOutcome, parseOutcome } from './outcome';
 import { blockNumber, checkChainId, ChainError, readLogs, readRefusedRoles, type ChainCtx } from './chain';
 import { readBody } from './body';
@@ -251,7 +251,9 @@ export async function handleRequest(state: DurableObjectState, env: Env, req: Re
   const del = /^\/orders\/(0x[0-9a-fA-F]{64})$/.exec(url.pathname);
   if (req.method === 'DELETE' && del) {
     // `removed`: gone now; `atRelease`: in a match now, so it goes when that match reports (and is never matched again)
-    const r = cancelOrder(sql, del[1].toLowerCase() as Hex);
+    const hash = del[1].toLowerCase() as Hex;
+    recordCancel(sql, hash, Math.floor(deps.now() / 1000));
+    const r = cancelOrder(sql, hash);
     return json(200, { ok: true, removed: r === 'removed', atRelease: r === 'at_release' });
   }
 
@@ -471,7 +473,11 @@ async function bookPrint(all: ReturnType<typeof allOrders>, nowMs: number): Prom
 export async function handleAlarm(state: DurableObjectState, env: Env, deps: MarketDeps): Promise<void> {
   const sql = state.storage.sql;
   const alert = makeAlert(sql, deps.now, deps.log);
-  deleteExpired(sql, Math.floor(deps.now() / 1000));
+  const nowS = Math.floor(deps.now() / 1000);
+  const close = getMeta(sql, 'trading_close');
+  // past the close no order here can fill: all removed as closed (plan 6.2 TradingClosed row; adversary R33)
+  deleteExpired(sql, close !== null && BigInt(nowS) >= BigInt(close) ? Number.MAX_SAFE_INTEGER : nowS);
+  sql.exec(`DELETE FROM cancelled_orders WHERE until_s <= ?`, nowS);
   // refusal records no intake can still be waiting for (on an emptied book too)
   sql.exec(`DELETE FROM refused_drops WHERE at < ?`, deps.now() - REFUSED_DROP_KEEP_MS);
   sql.exec(`DELETE FROM order_fills WHERE at < ?`, deps.now() - REFUSED_DROP_KEEP_MS);

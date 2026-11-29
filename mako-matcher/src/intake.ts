@@ -87,6 +87,8 @@ export async function intakeOrder(d: IntakeDeps, rawBody: unknown): Promise<Inta
     if (order.expiration <= BigInt(Math.floor(d.now() / 1000))) return refuse('expired');
     const live = allOrders(d.sql).filter((o) => o.expiration > BigInt(nowS));
     if (live.some((o) => o.hash === hash) || getOrder(d.sql, hash)) return refuse('duplicate_order');
+    // cancelled off chain, before or while this request awaited (adversary R33)
+    if (d.sql.exec(`SELECT 1 FROM cancelled_orders WHERE hash = ?`, hash).toArray().length > 0) return refuse('order_cancelled');
     // filled by an outcome while this request awaited: its chain read above is older than that fill (adversary R27, R28)
     const known = d.sql.exec<{ filled: string }>(`SELECT filled FROM order_fills WHERE hash = ?`, hash).toArray()[0];
     const filled = known && BigInt(known.filled) > chain.filled ? BigInt(known.filled) : chain.filled;

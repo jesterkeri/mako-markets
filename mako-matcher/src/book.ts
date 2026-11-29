@@ -3,7 +3,7 @@
 // length check, so a row without one cannot exist.
 import { ALERTS_TABLE } from './alerts';
 import type { Hex } from 'viem';
-import { DAY_EDGE_SLACK_MS } from './config';
+import { DAY_EDGE_SLACK_MS, REFUSED_DROP_KEEP_MS } from './config';
 import type { OrderTuple } from './abi';
 
 export const SCHEMA = [
@@ -41,6 +41,8 @@ export const SCHEMA = [
   // (adversary R27: a whole fill; R28: a part fill whose booking was then removed). Pruned by age in the tick; an intake
   // that starts later reads the fill from the chain.
   `CREATE TABLE IF NOT EXISTS order_fills (hash TEXT PRIMARY KEY, filled TEXT NOT NULL, at INTEGER NOT NULL)`,
+  // Hashes cancelled through the off-chain cancel, refused at intake until `until_s` (adversary R33). Pruned in the tick.
+  `CREATE TABLE IF NOT EXISTS cancelled_orders (hash TEXT PRIMARY KEY, until_s INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS outcomes_seen (id TEXT PRIMARY KEY)`,
   ALERTS_TABLE,
 ];
@@ -169,6 +171,15 @@ function removeWhere(sql: SqlStorage, where: string, ...args: (string | number)[
 export function cancelOrder(sql: SqlStorage, hash: Hex): 'removed' | 'at_release' | 'absent' {
   const r = removeWhere(sql, 'hash = ?', hash);
   return r.atRelease > 0 ? 'at_release' : r.removed > 0 ? 'removed' : 'absent';
+}
+
+/// Plan 6.2 off-chain cancel: the hash stays refused at intake until the order would expire anyway, so a re-sent copy of
+/// the same signed order is never booked again (adversary R33). Call before cancelOrder, which removes the row. A hash
+/// not on the book is kept long enough for an intake of it already running to see it.
+export function recordCancel(sql: SqlStorage, hash: Hex, nowS: number): void {
+  const row = sql.exec<{ e: number }>(`SELECT expiration AS e FROM orders WHERE hash = ?`, hash).toArray()[0];
+  const until = row ? row.e : nowS + REFUSED_DROP_KEEP_MS / 1000;
+  sql.exec(`INSERT INTO cancelled_orders (hash, until_s) VALUES (?, ?) ON CONFLICT (hash) DO UPDATE SET until_s = MAX(until_s, excluded.until_s)`, hash, until);
 }
 
 /// Immediate: only for an outcome, which reports on the bookings of its own match.

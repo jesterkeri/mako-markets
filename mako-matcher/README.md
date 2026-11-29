@@ -32,7 +32,9 @@ address and the operator key unset (as committed) the settler sends nothing.
   price; orders in an accepted proposal are marked in flight (in SQLite) until the settler reports.
 - **Cancels and expiry**: `DELETE /market/:id/orders/:hash` with the shared secret in `x-matcher-secret`; on every
   alarm tick `Cancelled` and `NonceIncremented` logs are read (100-block chunks, at most 5 per tick) and the affected
-  orders dropped; expired orders are dropped.
+  orders dropped; expired orders are dropped, and every order once the market's trading close has passed. A hash
+  cancelled off chain is refused at intake (`order_cancelled`) until the order would expire (10 minutes for a hash
+  that was not on the book), so a re-sent copy is never booked again.
 - **Book feed**: `GET /book/:id`, aggregated price levels only, from a Cache API copy at most 2 seconds old.
 - **Vendored inputs** (`data/`, `scripts/vendor.mjs`): the exchange ABI, `order-abi.json` and the Safe v1.4.1
   factory code, each with a sha256 sidecar; `--check` fails on drift from the `mako-contracts` checkout at the

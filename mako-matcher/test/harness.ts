@@ -53,6 +53,7 @@ export async function fresh(id = '1'): Promise<Harness> {
     state.storage.sql.exec('DROP TABLE IF EXISTS alerts');
     state.storage.sql.exec('DROP TABLE IF EXISTS refused_drops');
     state.storage.sql.exec('DROP TABLE IF EXISTS order_fills');
+    state.storage.sql.exec('DROP TABLE IF EXISTS cancelled_orders');
     migrate(state.storage.sql);
   });
   const w = new World();

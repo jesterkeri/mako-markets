@@ -24,10 +24,10 @@ describe('adversary R20: an outcome acts on the booking it was proposed for, not
     fund(h.w, ASK.order, 500_000_000n);
     expect((await h.place(ASK)).status).toBe(200);
     const first = await rowAt(ASK.hash);
-    // booking 1 goes in flight (a proposal the settler accepted), then is cancelled off chain and the client books it again
+    // booking 1 goes in flight (a proposal the settler accepted) and the client books it again. Since adversary R33 an
+    // off-chain cancel keeps the hash refused, so this scenario no longer cancels first (the in-flight cancel is the
+    // second test below); the refused drop is what frees the hash.
     await h.sql(`UPDATE orders SET in_flight = ? WHERE hash = ?`, h.w.nowMs, ASK.hash);
-    const cancel = await h.call('DELETE', `/orders/${ASK.hash}`);
-    expect(await cancel.json(), 'in a match: removed when it reports').toEqual({ ok: true, removed: false, atRelease: true });
     h.w.nowMs = end + 2 * 60_000; // past DAY_EDGE_SLACK_MS
     expect((await h.place(ASK)).json, 'booking 1 still holds the hash').toMatchObject({ ok: false, code: 'duplicate_order' });
     // the settler excluded the account for D and reports the drop of the order it held (booking 1)
