@@ -1,17 +1,17 @@
 // Two more things the watch says (Joshua 2026-11-28): a bot wallet running low, and a Rounds slot nobody booked.
 //
-// Wallets. Every run reads each bot wallet's balance, plus the house state needed to explain a missed slot, in ONE
+// Wallets. Every run reads each bot wallet's balance, plus the house state a missed-slot alert reports, in ONE
 // Multicall3 request. A wallet below its threshold (3 days of its measured burn, src/thresholds.ts) is said when first
 // seen and again no sooner than every 6 hours while it stays below; a top-up clears it. A balance that could not be read
 // changes nothing: it neither alerts nor clears, and the run is not reported "ok".
 //
 // Slots. Rounds are booked one every `intervalS` seconds on whole multiples of it (rounds-scheduler/src/plan.ts). A slot
 // whose booking deadline (MIN_LEAD_S before its start: the contract refuses a later booking) has passed with no round
-// starting then is said once. The alert also says whether the scheduler's own by-design skip rules (its house holds an
-// unfinished round, or the active-round cap is reached) explain it, from the chain's state as of the alert.
+// starting then is said once, with what this run read of its house and of the active-round cap: facts with their time,
+// never why the scheduler skipped it (Codex ROUNDS_WATCH R1 F2-F4; owner 2026-12-02).
 
 import { decodeFunctionResult, encodeFunctionData, parseAbi, type Hex } from 'viem';
-import { houseOf, LEAD_MARGIN_S, MIN_LEAD_S } from '../../rounds-scheduler/src/plan';
+import { houseOf, MIN_LEAD_S } from '../../rounds-scheduler/src/plan';
 import { aggregate, decodeAggregate, MULTICALL3 } from './multicall';
 import { rpcBatch, type RpcCall } from './rpc';
 import type { Net } from './net';
@@ -41,6 +41,9 @@ export const SLOT_GRACE_S = 60;
 export const SLOT_LOOKBACK_S = 6 * 3600;
 /// Start times of rounds are remembered this long, so a booked slot is still known once its round has finished.
 export const STARTS_KEEP_S = 2 * 86_400;
+/// Missed-slot alerts Telegram has not confirmed are kept until it does, at most this many (a week of 2-hourly slots);
+/// beyond that the oldest are dropped and their number is said with the next delivered message (Codex ROUNDS_WATCH R1 F5).
+export const SLOT_PENDING_MAX = 84;
 
 export interface ExtraRead {
   /// Per wallet, in cfg order: the balance, or null when it could not be read.
@@ -88,91 +91,6 @@ export async function readExtras(
   };
 }
 
-/// What earlier runs saw of a house, oldest first: one entry per stretch of runs that saw it hold the same round (0 = no
-/// unfinished round), with that round's start when a run read it and the first and last run that saw it.
-export interface HouseSpan {
-  round: number;
-  start: number | null;
-  from: number;
-  to: number;
-}
-/// How long and how many spans are kept per house: enough to judge every slot still in SLOT_LOOKBACK_S (and somewhat
-/// more); a pending slot older than this is said with "cannot say".
-export const HOUSE_HISTORY_S = 12 * 3600;
-export const HOUSE_SPANS = 12;
-
-/// The scheduler's cron period (rounds-scheduler/wrangler.toml `*/5`).
-export const SCHEDULER_PERIOD_S = 300;
-/// The scheduler's last tick that can still book `slot`: it books only slots at least MIN_LEAD_S + LEAD_MARGIN_S ahead
-/// (plan.ts upcomingSlots / too-soon), and it ticks on whole multiples of its period.
-export const lastChance = (slot: number) => Math.floor((slot - MIN_LEAD_S - LEAD_MARGIN_S) / SCHEDULER_PERIOD_S) * SCHEDULER_PERIOD_S;
-
-/// The scheduler run that last decided `slot`. A run that finds its earlier send mined only clears it and plans nothing
-/// (rounds-scheduler/src/index.ts, one booking per run), so when a booking was cleared at the last chance, the run that
-/// sent it decided the slot, and it skipped it (adversary pass 5). `opened` are the bookings' openTimes.
-/// shortcut: takes the send to be mined in its own scheduler period (Monad mines in seconds); a send rebroadcast over
-/// later periods hides earlier non-planning runs, so the judgement could then be made a period or two late.
-export function decidingTick(slot: number, opened: readonly number[]): number {
-  let t = lastChance(slot);
-  for (;;) {
-    const sent = opened.find((o) => Math.floor(o / SCHEDULER_PERIOD_S) * SCHEDULER_PERIOD_S < t && t <= Math.ceil(o / SCHEDULER_PERIOD_S) * SCHEDULER_PERIOD_S);
-    if (sent === undefined) return t;
-    t = Math.floor(sent / SCHEDULER_PERIOD_S) * SCHEDULER_PERIOD_S;
-  }
-}
-
-/// Records this run's view of each house.
-export function noteHouses(seen: HouseSpan[][], x: ExtraRead | null, nowS: number, startOf: (id: number) => number | undefined = () => undefined): void {
-  for (const h of [0, 1] as const) {
-    const a = x?.houseActive[h] ?? null;
-    if (a === null) continue;
-    const round = Number(a);
-    const start = round === 0 ? null : (startOf(round) ?? null);
-    const spans = (seen[h] ??= []);
-    const last = spans[spans.length - 1];
-    if (last && last.round === round) {
-      last.to = nowS;
-      last.start ??= start;
-    } else spans.push({ round, start, from: nowS, to: nowS });
-    seen[h] = spans.filter((sp) => sp.to >= nowS - HOUSE_HISTORY_S).slice(-HOUSE_SPANS);
-  }
-}
-
-/// Whether the active-round cap was reached, as seen by consecutive runs: [from, to] with the same answer throughout.
-export interface CapSpan {
-  full: boolean;
-  from: number;
-  to: number;
-}
-
-/// Records this run's view of the cap (an unread cap records nothing, so it leaves a gap).
-export function noteCap(seen: CapSpan[], x: ExtraRead | null, nowS: number): void {
-  if (!x || x.activeCount === null || x.maxActive === null) return;
-  const full = x.activeCount >= x.maxActive;
-  const last = seen[seen.length - 1];
-  if (last && last.full === full && nowS - last.to <= 2 * SCHEDULER_PERIOD_S) last.to = nowS;
-  else seen.push({ full, from: nowS, to: nowS });
-  const keep = seen.filter((sp) => sp.to >= nowS - HOUSE_HISTORY_S).slice(-4 * HOUSE_SPANS);
-  seen.splice(0, seen.length, ...keep);
-}
-
-/// The cap at time `t`: known only inside a span (runs before and after it saw the same answer); between two runs
-/// that disagree, or with no run around it, unknown.
-export function capAt(spans: readonly CapSpan[], t: number): 'full' | 'open' | 'unknown' {
-  const sp = spans.find((s) => s.from <= t && t <= s.to);
-  return sp === undefined ? 'unknown' : sp.full ? 'full' : 'open';
-}
-
-/// Whether the house blocked `slot` at the scheduler run that decided it (`last`, by default its last chance). A round
-/// the house held then starts before the slot (any later round of that house is booked only after that chance), and a
-/// house seen free stays free until the scheduler books it, which it cannot do for an earlier slot that late.
-export function busyAtLastChance(spans: readonly HouseSpan[], slot: number, last = lastChance(slot)): 'busy' | 'free' | 'unknown' {
-  if (spans.some((sp) => sp.round !== 0 && sp.start !== null && sp.start < slot && sp.to >= last)) return 'busy';
-  const before = spans.filter((sp) => sp.from <= last);
-  const p = before[before.length - 1];
-  return p !== undefined && p.round === 0 ? 'free' : 'unknown';
-}
-
 export const iso = (s: number) => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
@@ -203,61 +121,23 @@ export function slotsToJudge(nowS: number, intervalS: number, since: number): nu
   return out;
 }
 
-/// Whether the scheduler's own by-design skip rules explain a slot with no round (rounds-scheduler/src/plan.ts: it
-/// books nothing for a slot whose house holds an unfinished round, or while the active-round cap is reached).
-/// `startOf` gives a round's start when this run read it: a busy round that starts after the slot was booked after the
-/// slot's deadline, so it cannot be why the slot was skipped (adversary on 43ffe84).
-export function explainSkip(
-  slot: number,
-  intervalS: number,
-  houses: readonly [Hex, Hex],
-  x: ExtraRead | null,
-  startOf: (id: number) => number | undefined = () => undefined,
-  seen: readonly (HouseSpan[] | undefined)[] = [],
-  opened: readonly number[] = [],
-  capSeen: readonly CapSpan[] = [],
-): string {
+/// A slot with no round, and what this run read of its house and of the active-round cap, with the time it read them.
+/// Only what was read, never why the scheduler skipped it: a run every few minutes cannot see the chain as the scheduler
+/// saw it at its own run (Codex ROUNDS_WATCH R1 F2-F4; owner 2026-12-02: facts only). The scheduler's logs say why.
+export function slotLine(slot: number, intervalS: number, houses: readonly [Hex, Hex], x: ExtraRead | null, readAtS: number, startOf: (id: number) => number | undefined = () => undefined): string {
   const h = houseOf(slot, intervalS);
   const active = x?.houseActive[h] ?? null;
-  if (x === null || active === null)
-    return 'The house state could not be read, so this watch cannot say whether the scheduler\'s by-design skip rules explain it.';
-  const start = active !== 0n ? startOf(Number(active)) : undefined;
-  if (start !== undefined && start < slot)
-    return `This MATCHES the scheduler's by-design house-busy skip: house ${h + 1} ${short(houses[h])} holds unfinished round ${active} (started ${iso(start)}), and the scheduler books nothing for a house with an unfinished round. Find out why that round is not finished (the keeper first).`;
-  // Not explained by what it holds now: what matters is whether it was busy at the scheduler's last chance to book this
-  // slot (adversary passes 2 and 3: freed after that chance, the slot is a by-design too-soon skip, even if the house
-  // has since been booked for a later slot).
-  const last = decidingTick(slot, opened);
-  const then = busyAtLastChance(seen[h] ?? [], slot, last);
-  if (then === 'busy')
-    return `This MATCHES the scheduler's by-design house-busy skip: house ${h + 1} ${short(houses[h])} still held an unfinished round from before this slot at the scheduler's last run that could book it (${iso(last)}); it finished too late. Find out why that round finished late (the keeper first).`;
-  if (then === 'unknown')
-    return active !== 0n && start === undefined
-      ? `House ${h + 1} ${short(houses[h])} holds unfinished round ${active} now, but this watch did not read when it starts, nor see the house free by the scheduler's last run that could book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design house-busy skip explains it.`
-      : `This watch did not see house ${h + 1} ${short(houses[h])} free by the scheduler's last run that could book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design house-busy skip explains it.`;
-  // The cap as the scheduler read it at that run, not as it is now (adversary pass 6).
-  const cap = capAt(capSeen, last);
-  if (cap === 'unknown')
-    return `This watch did not see the active-round cap on both sides of the scheduler's last run that could book this slot (${iso(last)}), so it cannot say whether the scheduler's by-design cap skip explains it.`;
-  if (cap === 'full')
-    return `This MATCHES the scheduler's by-design cap skip: the contract's active-round cap was reached at the scheduler's last run that could book this slot (${iso(last)}).`;
-  const now = active !== 0n ? ` (it now holds only round ${active}, which starts after this slot)` : '';
-  return `This does NOT match the scheduler's by-design skips: house ${h + 1} ${short(houses[h])} was free${now} and the active-round cap was not reached at the scheduler's last run that could book this slot (${iso(last)}). Check the scheduler Worker: its logs, DRY_RUN, its house key and the house's gas.`;
-}
-
-export function slotLine(
-  slot: number,
-  intervalS: number,
-  houses: readonly [Hex, Hex],
-  x: ExtraRead | null,
-  startOf?: (id: number) => number | undefined,
-  seen?: readonly (HouseSpan[] | undefined)[],
-  opened?: readonly number[],
-  capSeen?: readonly CapSpan[],
-): string {
-  const h = houseOf(slot, intervalS);
+  let house: string;
+  if (active === null) house = `house ${h + 1} could not be read`;
+  else if (active === 0n) house = `house ${h + 1} held no unfinished round`;
+  else {
+    const start = startOf(Number(active));
+    house = `house ${h + 1} held unfinished round ${active}${start !== undefined ? ` (start time ${iso(start)})` : ''}`;
+  }
+  const cap = x && x.activeCount !== null && x.maxActive !== null ? `${x.activeCount} of at most ${x.maxActive} rounds were active` : 'the active-round count could not be read';
   return (
     `Rounds slot ${iso(slot)} has NO round: its booking deadline (${iso(slot - MIN_LEAD_S)}, ${MIN_LEAD_S / 60} min before the start) passed and no round starts then. ` +
-    `It belonged to house ${h + 1}. ${explainSkip(slot, intervalS, houses, x, startOf, seen, opened, capSeen)}`
+    `It belonged to house ${h + 1} ${short(houses[h])}. At ${iso(readAtS)} this watch read: ${house}; ${cap}. ` +
+    `That is what the chain showed then, not why the scheduler skipped the slot: its logs say why.`
   );
 }

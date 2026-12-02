@@ -34,10 +34,12 @@ the run sends no ping, like any RPC failure.
 
 **Missed Rounds slot.** Rounds are booked one per `INTERVAL_S` (2 hours) on whole multiples of it
 (`rounds-scheduler/src/plan.ts`). A slot whose booking deadline (10 minutes before its start, the contract's minimum
-lead, plus 60 seconds) has passed with no round starting then is said once, naming the slot and its house, and saying
-whether the scheduler's own by-design skip rules explain it (its house holds an unfinished round, or the
-active-round cap is reached), from the chain's state at the time of the alert. Slots are judged only once every round
-has been read, only from the moment this watch first ran with slot judging, and only within 6 hours of now.
+lead, plus 60 seconds) has passed with no round starting then is said once, naming the slot and its house, and what
+this run read, with its time: whether that house held an unfinished round, and how many rounds were active against the
+cap. Those are facts, not why the scheduler skipped it (a run every 5 minutes cannot see the chain as the scheduler saw
+it; owner 2026-12-02): the scheduler's logs say why. Slots are judged only once every round has been read, only from the
+moment this watch first ran with slot judging, and only within 6 hours of now. A slot Telegram refuses stays pending
+until it is said, at most 84 of them; beyond that the oldest are dropped and how many is said.
 
 It holds no wallet key and sends nothing on-chain. It is separate from the keeper so it fails independently
 of it, and from the V4 watchdog, which by design holds no credentials and signs nothing.
@@ -55,7 +57,9 @@ caught by missing pings. An RPC outage sends no ping, so a lasting one shows up 
 3. Set `ROUNDS_ADDRESS` in `wrangler.toml` `[vars]` once the contract is deployed, then `pnpm deploy`. The wallet addresses
    and `INTERVAL_S` in `[vars]` must match keeper/ and rounds-scheduler/.
 
-Each run makes at most 14 outbound requests and 3 Durable Object calls, 17 of the 20 allowed (`test/budget.test.ts`).
+Each run makes at most 16 outbound requests (`MAX_REQUESTS`) and 3 Durable Object calls, 19 of the 20 allowed; the
+worst path driven in `test/budget.test.ts` makes 14. Reads stop 2 requests below the cap and 25 seconds before the run's
+120-second deadline, so Telegram and the Healthchecks fallback always have both left.
 
 ## Development
 

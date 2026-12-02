@@ -4,6 +4,11 @@
 // the Durable Object.
 
 const FETCH_TIMEOUT_MS = 10_000;
+/// Kept back from every read for the run's deliveries (Telegram, then the Healthchecks fallback): reads stop this long
+/// before the run deadline and this many requests below the cap, so a slow run can still send both, each up to its full
+/// timeout (Codex ROUNDS_WATCH R1 F1).
+export const DELIVERY_RESERVE_MS = 2 * FETCH_TIMEOUT_MS + 5_000;
+export const DELIVERY_REQUESTS = 2;
 
 export type FailKind = 'timeout' | 'deadline' | 'budget' | 'network' | 'http' | 'rate_limited' | 'bad_response';
 
@@ -31,11 +36,11 @@ export function makeNet(
   return { fetch: fetchFn, now, sleep, deadlineAt, maxRequests, requests: 0 };
 }
 
-/// One HTTP request. Returns a kind instead of throwing.
-export async function send(net: Net, url: string, init: RequestInit): Promise<HttpResult> {
-  const remaining = net.deadlineAt - net.now();
+/// One HTTP request. Returns a kind instead of throwing. A read (`delivery` false) may not use the delivery reserve.
+export async function send(net: Net, url: string, init: RequestInit, delivery = false): Promise<HttpResult> {
+  const remaining = net.deadlineAt - (delivery ? 0 : DELIVERY_RESERVE_MS) - net.now();
   if (remaining <= 0) return { ok: false, kind: 'deadline' };
-  if (net.requests >= net.maxRequests) return { ok: false, kind: 'budget' };
+  if (net.requests >= net.maxRequests - (delivery ? 0 : DELIVERY_REQUESTS)) return { ok: false, kind: 'budget' };
   net.requests++;
   const timeoutMs = Math.min(FETCH_TIMEOUT_MS, remaining);
   let res: Response;

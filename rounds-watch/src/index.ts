@@ -109,7 +109,7 @@ const worker = {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID.trim(), text, disable_web_page_preview: true }),
-        });
+        }, true);
         if (!res.ok) return false;
         try {
           return (JSON.parse(res.text) as { ok?: unknown }).ok === true;
@@ -120,7 +120,7 @@ const worker = {
       ping: async (kind, body) => {
         const base = env.HEALTHCHECKS_PING_URL.trim().replace(/\/$/, '');
         // Healthchecks stores the first 100,000 bytes of a body (healthchecks.io/docs/attaching_logs).
-        const res = await send(net, kind === 'ok' ? base : `${base}/fail`, { method: 'POST', body: body.slice(0, 100_000) });
+        const res = await send(net, kind === 'ok' ? base : `${base}/fail`, { method: 'POST', body: body.slice(0, 100_000) }, true);
         return healthchecksAccepted(res);
       },
     });

@@ -24,7 +24,7 @@ import { REFUND_REASON, STATUS, WATCH_ABI } from './abi';
 import { send, type HttpResult, type Net } from './net';
 import { aggregate, decodeAggregate } from './multicall';
 import { rpcBatch, type RpcBatch, type RpcCall } from './rpc';
-import { balanceLine, BALANCE_REPEAT_MS, iso, noteCap, noteHouses, readExtras, slotLine, slotsToJudge, STARTS_KEEP_S, type ExtraRead, type WalletCfg } from './extras';
+import { balanceLine, BALANCE_REPEAT_MS, iso, readExtras, slotLine, slotsToJudge, SLOT_PENDING_MAX, STARTS_KEEP_S, type ExtraRead, type WalletCfg } from './extras';
 import type { AlertKind, Evidence, Meta, PendingNoPrice } from './state';
 
 /// N21: a round unsettled this long after close is flagged.
@@ -135,10 +135,8 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     slotAlerted: { ...(m.slotAlerted ?? {}) },
     slotSince: m.slotSince ?? null,
     starts: [...(m.starts ?? [])],
-    opened: [...(m.opened ?? [])],
-    houseSeen: [...(m.houseSeen ?? [])],
-    capSeen: [...(m.capSeen ?? [])],
     slotPending: [...(m.slotPending ?? [])],
+    slotLost: m.slotLost ?? 0,
     lastStatus: m.lastStatus ?? null,
     lastRunAt: m.lastRunAt ?? null,
   };
@@ -276,28 +274,41 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   // Wallet balances and the house state: ONE more request. A failed read is carried as null and never read as zero or
   // as "fine": it neither alerts nor clears (below), and the run is not reported ok.
   const extra = await readExtras(deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
-  noteHouses(meta.houseSeen, extra, nowS, (id) => rounds.find((r) => r.id === id)?.startTime);
-  noteCap(meta.capSeen, extra, nowS);
   const wallets = walletDue(cfg, meta, extra, nowMs);
   let extrasUnread = wallets.unread;
-  const extraDue: { line: string; said: () => void }[] = wallets.due;
+  const extraDue: { line: string; said: (atMs: number) => void }[] = wallets.due;
 
   // Slots: remember the start of every round read (a finished round still covers its slot), then judge each slot whose
   // booking deadline has passed. Not while the history scan has unread rounds: a missing round is then unproven.
   meta.slotSince ??= nowS;
   meta.starts = [...new Set([...meta.starts, ...rounds.map((r) => r.startTime)])].filter((s) => s >= nowS - STARTS_KEEP_S).sort((a, b) => a - b);
-  meta.opened = [...new Set([...meta.opened, ...rounds.flatMap((r) => (r.openTime === undefined ? [] : [r.openTime]))])].filter((s) => s >= nowS - STARTS_KEEP_S).sort((a, b) => a - b);
   if (meta.historyCursor > count) {
     const known = new Set(meta.starts);
-    const candidates = [...new Set([...meta.slotPending.filter((s) => s >= nowS - STARTS_KEEP_S), ...slotsToJudge(nowS, cfg.intervalS, meta.slotSince)])].sort((a, b) => a - b);
-    meta.slotPending = [];
+    // A pending slot was already found with no round: it stays pending until Telegram confirms it, however old.
+    const pending = new Set(meta.slotPending);
+    const candidates = [...new Set([...meta.slotPending, ...slotsToJudge(nowS, cfg.intervalS, meta.slotSince)])].sort((a, b) => a - b);
+    let next: number[] = [];
     for (const s of candidates) {
-      if (known.has(s) || meta.slotAlerted[String(s)] !== undefined) continue;
-      meta.slotPending.push(s);
+      if (!pending.has(s) && (known.has(s) || meta.slotAlerted[String(s)] !== undefined)) continue;
+      next.push(s);
+    }
+    if (next.length > SLOT_PENDING_MAX) {
+      meta.slotLost += next.length - SLOT_PENDING_MAX;
+      next = next.slice(-SLOT_PENDING_MAX);
+    }
+    meta.slotPending = next;
+    if (meta.slotLost > 0) {
+      const lost = meta.slotLost;
       extraDue.push({
-        line: slotLine(s, cfg.intervalS, cfg.houses, extra, (id) => rounds.find((r) => r.id === id)?.startTime, meta.houseSeen, meta.opened, meta.capSeen),
-        said: () => {
-          meta.slotAlerted[String(s)] = nowMs;
+        line: `${lost} older missed Rounds slot${lost === 1 ? '' : 's'} could not be said: more than ${SLOT_PENDING_MAX} were waiting for Telegram, so the oldest were dropped.`,
+        said: () => (meta.slotLost -= lost),
+      });
+    }
+    for (const s of next) {
+      extraDue.push({
+        line: slotLine(s, cfg.intervalS, cfg.houses, extra, nowS, (id) => rounds.find((r) => r.id === id)?.startTime),
+        said: (atMs) => {
+          meta.slotAlerted[String(s)] = atMs;
           meta.slotPending = meta.slotPending.filter((x) => x !== s);
         },
       });
@@ -342,7 +353,9 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   if (included > 0) {
     const ok = await deps.telegram(text);
     if (ok) {
-      for (const e of extraDue.slice(0, included)) e.said();
+      // stamped when Telegram confirmed, not when the run began: the 6-hour repeat counts from delivery (Codex R1 F6)
+      const at = deps.net.now();
+      for (const e of extraDue.slice(0, included)) e.said(at);
       for (const { round, kind } of ready.slice(0, Math.max(0, included - extraDue.length))) {
         if (kind === 'no-price') delete meta.noPrice[String(round.id)];
         else meta.alerted[String(round.id)] = { ...(meta.alerted[String(round.id)] ?? {}), unsettled: nowMs };
@@ -469,9 +482,9 @@ export function describeError(e: unknown): string {
 /// The low-wallet lines due this run (Telegram only, owner 2026-11-28: not a Healthchecks condition, so a wallet low for
 /// days does not hold the dead-man check down; a failed Telegram send still reaches Healthchecks /fail with the line in
 /// the body). A balance that could not be read neither alerts nor clears, and makes `unread` true.
-function walletDue(cfg: WatchConfig, meta: Meta, extra: ExtraRead | null, nowMs: number): { due: { line: string; said: () => void }[]; unread: boolean } {
+function walletDue(cfg: WatchConfig, meta: Meta, extra: ExtraRead | null, nowMs: number): { due: { line: string; said: (atMs: number) => void }[]; unread: boolean } {
   let unread = extra === null;
-  const due: { line: string; said: () => void }[] = [];
+  const due: { line: string; said: (atMs: number) => void }[] = [];
   cfg.wallets.forEach((wl, i) => {
     const b = extra?.balances[i] ?? null;
     if (b === null) {
@@ -483,7 +496,7 @@ function walletDue(cfg: WatchConfig, meta: Meta, extra: ExtraRead | null, nowMs:
       return;
     }
     const last = meta.walletAlerted[wl.label];
-    if (last === undefined || nowMs - last >= BALANCE_REPEAT_MS) due.push({ line: balanceLine(wl, b), said: () => (meta.walletAlerted[wl.label] = nowMs) });
+    if (last === undefined || nowMs - last >= BALANCE_REPEAT_MS) due.push({ line: balanceLine(wl, b), said: (atMs) => (meta.walletAlerted[wl.label] = atMs) });
   });
   return { due, unread };
 }
@@ -493,11 +506,11 @@ function walletDue(cfg: WatchConfig, meta: Meta, extra: ExtraRead | null, nowMs:
 /// refused the lines, then /fail carries them), so missing pings still page through Healthchecks; slots are not judged.
 async function walletsOnFail(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: number, failed: WatchOutcome): Promise<WatchOutcome> {
   const extra = await readExtras(deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
-  noteHouses(meta.houseSeen, extra, nowS);
   const { due } = walletDue(cfg, meta, extra, nowS * 1000);
   if (due.length === 0) return failed;
   if (await deps.telegram(['Mako rounds watch', ...due.map((e) => e.line)].join('\n\n'))) {
-    for (const e of due) e.said();
+    const at = deps.net.now();
+    for (const e of due) e.said(at);
     return failed;
   }
   // Telegram refused them: the run stays rpc-error, but these lines still go to Healthchecks /fail (adversary pass 4).

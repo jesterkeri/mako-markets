@@ -53,17 +53,11 @@ export interface Meta {
   slotSince: number | null;
   /// Start times of rounds already read, the last 2 days: a finished round still covers its slot.
   starts: number[];
-  /// When rounds already read were booked (their openTime), the last 2 days: a scheduler run right after a booking only
-  /// clears it and books nothing (rounds-scheduler/src/index.ts), so a slot's deciding run can be the one before.
-  opened: number[];
-  /// Per house (index 0, 1): what earlier runs saw it hold, as spans (extras.ts HouseSpan), the last 12 hours.
-  houseSeen: { round: number; start: number | null; from: number; to: number }[][];
-  /// Whether earlier runs saw the active-round cap reached, as spans (extras.ts CapSpan), the last 12 hours: the
-  /// scheduler reads the cap at its own run, so a skip is judged on the cap then, not at the alert (adversary pass 6).
-  capSeen: { full: boolean; from: number; to: number }[];
-  /// Slots found with no round whose alert Telegram has not confirmed yet: said every run until it is, for up to 2 days,
-  /// even once they are older than the 6-hour look-back for new slots (adversary pass 3).
+  /// Slots found with no round whose alert Telegram has not confirmed yet: said every run until it is, however old
+  /// (adversary pass 3; Codex ROUNDS_WATCH R1 F5), at most SLOT_PENDING_MAX of them.
   slotPending: number[];
+  /// How many pending slots were dropped unsaid because more than SLOT_PENDING_MAX were waiting; said, then reset.
+  slotLost: number;
   lastStatus: string | null;
   lastRunAt: number | null;
 }
@@ -80,10 +74,8 @@ export const INITIAL_META: Meta = {
   slotAlerted: {},
   slotSince: null,
   starts: [],
-  opened: [],
-  houseSeen: [],
-  capSeen: [],
   slotPending: [],
+  slotLost: 0,
   lastStatus: null,
   lastRunAt: null,
 };

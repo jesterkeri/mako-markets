@@ -2,7 +2,8 @@
 //
 // What must hold: a wallet below its threshold is said once and again no sooner than 6 hours later; a top-up stops it;
 // a balance that could not be read is never "ok" and never clears what was said; a Rounds slot whose booking deadline
-// passed with no round is said once, with whether the scheduler's own skip rule explains it; a booked slot never is.
+// passed with no round is said once, with what this run read of its house and the cap (facts, never a verdict on why);
+// a booked slot never is.
 
 import { beforeEach, describe, expect, it } from 'vitest';
 import { STATUS } from '../src/abi';
@@ -236,43 +237,38 @@ describe('missed Rounds slot', () => {
     expect(w.messages).toEqual([]);
   });
 
-  it('says it matches the scheduler by-design skip when the slot house holds an unfinished round', async () => {
+  // Facts only (Codex ROUNDS_WATCH R1 F2-F4, owner 2026-12-02): what this run read, with its time, never why.
+  const noVerdict = (m: string) => {
+    expect(m).not.toMatch(/MATCH|by-design|explains?/);
+    expect(m).toContain('not why the scheduler skipped the slot');
+  };
+
+  it('says what the slot house held when this run read it, with the time, and no verdict', async () => {
     w.rounds = [{ start: S - 2 * INTERVAL, status: STATUS.Active, up: 1n, down: 0n }]; // house 2 previous slot, one-sided, never refunded
     w.extras.houseActive = [0n, 1n]; // slot S is house 2's
     await watching();
     at(deadline + SLOT_GRACE_S);
     await run();
-    expect(w.messages[0]).toContain('MATCHES');
-    expect(w.messages[0]).toContain('house 2');
-    expect(w.messages[0]).toContain('round 1');
+    expect(w.messages[0]).toContain(`At ${iso(deadline + SLOT_GRACE_S)} this watch read: house 2 held unfinished round 1 (start time ${iso(S - 2 * INTERVAL)})`);
+    noVerdict(w.messages[0]);
   });
 
-  it('says it matches the by-design skip when the active-round cap is reached', async () => {
+  it('says how many rounds were active against the cap, and no verdict', async () => {
     w.extras.activeCount = 10n;
     await watching();
-    // runs on both sides of the scheduler's last chance (its real cadence): the cap is judged as seen around it
-    at(S - 900 - 240);
-    await run();
-    at(S - 900 + 60);
-    await run();
     at(deadline + SLOT_GRACE_S);
     await run();
-    expect(w.messages[0]).toContain('MATCHES');
-    expect(w.messages[0]).toMatch(/cap/);
+    expect(w.messages[0]).toContain('house 2 held no unfinished round; 10 of at most 10 rounds were active');
+    noVerdict(w.messages[0]);
   });
 
-  it('says it does NOT match the by-design skip when the house is free and the cap is not reached', async () => {
-    w.extras.houseActive = [77n, 0n]; // the other house is busy; slot S is house 2's, which is free
+  it('a free house and an open cap: the same facts, still no verdict', async () => {
+    w.extras.houseActive = [77n, 0n];
     await watching();
-    // runs on both sides of the scheduler's last chance (its real cadence): the cap is judged as seen around it
-    at(S - 900 - 240);
-    await run();
-    at(S - 900 + 60);
-    await run();
     at(deadline + SLOT_GRACE_S);
     await run();
-    expect(w.messages[0]).toContain('does NOT match');
-    expect(w.messages[0]).not.toContain('MATCHES');
+    expect(w.messages[0]).toContain('house 2 held no unfinished round');
+    noVerdict(w.messages[0]);
   });
 
   it('says so plainly when the house state could not be read, and still says the slot', async () => {
@@ -282,8 +278,8 @@ describe('missed Rounds slot', () => {
     at(deadline + SLOT_GRACE_S);
     await run();
     expect(w.messages).toHaveLength(1);
-    expect(w.messages[0]).toContain('could not be read');
-    expect(w.messages[0]).not.toContain('MATCHES');
+    expect(w.messages[0]).toContain('house 2 could not be read; the active-round count could not be read');
+    noVerdict(w.messages[0]);
     expect(w.pings.filter((p) => p.kind === 'ok')).toEqual([]); // and a failed read is not ok
   });
 
@@ -317,79 +313,5 @@ describe('missed Rounds slot', () => {
     const text = w.messages.join('\n');
     expect(text).toContain(new Date(S * 1000).toISOString().replace('.000Z', 'Z'));
     expect(text).toContain(new Date((S + INTERVAL) * 1000).toISOString().replace('.000Z', 'Z'));
-  });
-});
-
-describe('explainSkip: a busy house whose round this run did not read', () => {
-  it('says it cannot tell, never MATCHES or does NOT match', async () => {
-    const { explainSkip } = await import('../src/extras');
-    const S = 248_547 * INTERVAL;
-    const x = { balances: [], houseActive: [0n, 5n] as [bigint, bigint], activeCount: 1n, maxActive: 10n };
-    const said = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x, () => undefined);
-    expect(said).toContain('cannot say');
-    expect(said).not.toMatch(/MATCHES|does NOT match/);
-  });
-});
-
-describe('explainSkip: an active-round cap that could not be read', () => {
-  it('says it cannot tell, never MATCHES or does NOT match', async () => {
-    const { explainSkip } = await import('../src/extras');
-    const S = 248_547 * INTERVAL;
-    for (const [activeCount, maxActive] of [[null, 10n], [10n, null], [null, null]] as const) {
-      const said = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], { balances: [], houseActive: [0n, 0n], activeCount, maxActive });
-      expect(said).toContain('cannot say');
-      expect(said).not.toMatch(/MATCHES|does NOT match/);
-    }
-  });
-});
-
-describe('explainSkip: a house judged at the scheduler last chance to book the slot (its span history)', () => {
-  const S = 248_547 * INTERVAL; // house 2's slot
-  const x = (h2: bigint = 0n) => ({ balances: [], houseActive: [0n, h2] as [bigint, bigint], activeCount: 1n, maxActive: 10n });
-  const span = (round: number, start: number | null, from: number, to: number) => ({ round, start, from, to });
-  it('held a round from before the slot at or after the last chance: MATCHES (it finished too late)', async () => {
-    const { explainSkip, lastChance } = await import('../src/extras');
-    expect(lastChance(S)).toBe(S - 900);
-    const said = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x(), undefined, [undefined, [span(1, S - 2 * INTERVAL, S - 3600, S - 900), span(0, null, S - 600, S - 600)]]);
-    expect(said).toContain('MATCHES');
-    expect(said).toContain('finished too late');
-  });
-  it('the same, although the house now holds its next, later round: MATCHES', async () => {
-    const { explainSkip } = await import('../src/extras');
-    const said = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x(2n), (id) => (id === 2 ? S + 2 * INTERVAL : undefined), [undefined, [span(1, S - 2 * INTERVAL, S - 3600, S - 840), span(2, S + 2 * INTERVAL, S - 540, S - 540)]]);
-    expect(said).toContain('MATCHES');
-  });
-  it('last seen busy before the last chance, next seen after it: cannot say', async () => {
-    const { explainSkip } = await import('../src/extras');
-    const said = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x(), undefined, [undefined, [span(1, S - 2 * INTERVAL, S - 3600, S - 1200), span(0, null, S - 840, S - 540)]]);
-    expect(said).toContain('cannot say');
-    expect(said).not.toMatch(/MATCHES|does NOT match/);
-  });
-  it('a busy round whose start was never read: cannot say', async () => {
-    const { explainSkip } = await import('../src/extras');
-    const said = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x(), undefined, [undefined, [span(1, null, S - 3600, S - 840)]]);
-    expect(said).toContain('cannot say');
-  });
-  it('seen free by the last chance: does NOT match, even if booked for a later slot since', async () => {
-    const { explainSkip } = await import('../src/extras');
-    const open = [{ full: false, from: S - 3600, to: S - 540 }]; // the cap seen not reached around the last chance
-    expect(explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x(), undefined, [undefined, [span(0, null, S - 3600, S - 1140)]], [], open)).toContain('does NOT match');
-    const later = explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x(2n), (id) => (id === 2 ? S + 2 * INTERVAL : undefined), [undefined, [span(0, null, S - 3600, S - 1140), span(2, S + 2 * INTERVAL, S - 540, S - 540)]], [], open);
-    expect(later).toContain('does NOT match');
-  });
-  it('never seen: cannot say', async () => {
-    const { explainSkip } = await import('../src/extras');
-    expect(explainSkip(S, INTERVAL, [HOUSE1, HOUSE2], x(), undefined, [])).toContain('cannot say');
-  });
-  it('noteHouses: one span per round held, start filled in when read, unread house unchanged, old spans pruned', async () => {
-    const { noteHouses, HOUSE_HISTORY_S } = await import('../src/extras');
-    const seen: { round: number; start: number | null; from: number; to: number }[][] = [];
-    const at = (a: bigint | null, b: bigint | null) => ({ balances: [], houseActive: [a, b] as [bigint | null, bigint | null], activeCount: 0n, maxActive: 10n });
-    noteHouses(seen, at(0n, 3n), 100);
-    noteHouses(seen, at(0n, 3n), 200, (id) => (id === 3 ? 50 : undefined));
-    noteHouses(seen, at(null, 0n), 300);
-    expect(seen).toEqual([[span(0, null, 100, 200)], [span(3, 50, 100, 200), span(0, null, 300, 300)]]);
-    noteHouses(seen, at(0n, 0n), 300 + HOUSE_HISTORY_S + 1);
-    expect(seen[1]).toEqual([span(0, null, 300, 300 + HOUSE_HISTORY_S + 1)]);
   });
 });
