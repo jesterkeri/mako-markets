@@ -57,9 +57,13 @@ export function parseOutcome(b: unknown): Outcome | null {
 }
 
 export function applyOutcome(sql: SqlStorage, o: Outcome, alert: Alert, now: number): void {
-  // Applied once per id, in the same synchronous block as the changes (shortcut: one row per settlement is kept for
-  // good; prune old ids if a market ever holds millions).
-  if (sql.exec(`INSERT OR IGNORE INTO outcomes_seen (id) VALUES (?)`, o.id).rowsWritten === 0) return;
+  // Applied once, in the same synchronous block as the changes. A market's outcomes arrive in outbox-id order within an
+  // epoch, one at a time: the settler takes no proposal from a market whose last outcome is undelivered (settle.ts
+  // submit, outcome_undelivered), so a retry repeats only the newest id. An id at or below the highest applied for its
+  // epoch is therefore a repeat, and one row per epoch replaces one row per outcome, which grew by one per hold tick
+  // for as long as a hold lasted (adversary R37).
+  const [epoch, n] = o.id.split('-');
+  if (sql.exec(`INSERT INTO outcomes_seen (epoch, n) VALUES (?, ?) ON CONFLICT (epoch) DO UPDATE SET n = excluded.n WHERE excluded.n > n`, epoch, Number(n)).rowsWritten === 0) return;
   for (const a of o.applied ?? []) applyFill(sql, a.hash, BigInt(a.fill), now);
   for (const d of o.dropped ?? []) {
     const ord = getOrder(sql, d.hash);

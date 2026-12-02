@@ -43,7 +43,8 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS order_fills (hash TEXT PRIMARY KEY, filled TEXT NOT NULL, at INTEGER NOT NULL)`,
   // Hashes cancelled through the off-chain cancel, refused at intake until `until_s` (adversary R33). Pruned in the tick.
   `CREATE TABLE IF NOT EXISTS cancelled_orders (hash TEXT PRIMARY KEY, until_s INTEGER NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS outcomes_seen (id TEXT PRIMARY KEY)`,
+  // The highest outcome id applied, per settler storage epoch: one row per epoch, not one per outcome (adversary R37).
+  `CREATE TABLE IF NOT EXISTS outcomes_seen (epoch TEXT PRIMARY KEY, n INTEGER NOT NULL)`,
   ALERTS_TABLE,
 ];
 
