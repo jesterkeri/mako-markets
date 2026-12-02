@@ -445,16 +445,17 @@ export class Settler {
     const chainNonce = await getNonce(d.chain, sender, 'pending');
     const logged = d.sql.exec<{ n: number | null }>(`SELECT MAX(nonce) AS n FROM send_log WHERE sender = ?`, sender).one().n;
     const nonce = logged !== null && BigInt(logged) + 1n > chainNonce ? BigInt(logged) + 1n : chainNonce;
-    // The deadlines again, after every read above (adversary R32: about 40 slow reads can pass a margin checked only
-    // before them): a party now within EXPIRY_MARGIN_S of its expiry is dropped as expired, uncounted, and the match
-    // goes back; within the margin of the trading close, nothing is sent and the orders go back. Nothing is logged yet.
+    const tx: TxFields = { chainId: d.chain.chainId, nonce: Number(nonce), gas: gasLimit, maxFeePerGas: maxFee, maxPriorityFeePerGas: prio, to: d.chain.exchange, data };
+    const raw = await d.signRaw(tx);
+    const hash = keccak256(raw);
+    // The deadlines again, after every await above, signing included (adversary R32: about 40 slow reads can pass a
+    // margin checked only before them; Codex MATCHER R10 F3: so can a slow signature): a party now within
+    // EXPIRY_MARGIN_S of its expiry is dropped as expired, uncounted, and the match goes back; within the margin of the
+    // trading close, nothing is sent and the orders go back. Nothing is logged yet, and no await follows before the log.
     const lateS = BigInt(Math.floor(d.now() / 1000) + EXPIRY_MARGIN_S);
     if (p.tradingClose !== undefined && lateS >= BigInt(p.tradingClose)) return this.finish(p0, dropped.length ? { dropped } : {});
     const late = allRecs(p).filter((r) => BigInt(r.order.expiration) <= lateS);
     if (late.length) return this.finish(p0, { dropped: [...dropped, ...late.map((r) => ({ hash: r.hash, reason: 'expired' }))] });
-    const tx: TxFields = { chainId: d.chain.chainId, nonce: Number(nonce), gas: gasLimit, maxFeePerGas: maxFee, maxPriorityFeePerGas: prio, to: d.chain.exchange, data };
-    const raw = await d.signRaw(tx);
-    const hash = keccak256(raw);
 
     // The caps above were checked against the counters of the UTC day read at the start. If midnight passed during
     // the reads since, nothing is sent: the orders go back and the next tick checks against the new day's row.

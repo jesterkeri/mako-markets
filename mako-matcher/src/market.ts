@@ -312,6 +312,8 @@ export type HandoffAnswer = 'accepted' | 'refused' | 'unknown';
 export async function matchPass(state: DurableObjectState, cfg: Config, deps: MarketDeps, alert: Alert, takerSeqs: number[] | null, budget?: number): Promise<PassResult> {
   const sql = state.storage.sql;
   const nowS = Math.floor(deps.now() / 1000);
+  // how many times a booking has come back on the book (wakeFrom), as of this pass's read of it
+  const backAtRead = getMeta(sql, 'book_back');
   // An order in a proposal the settler accepted is in flight until it reports: it is in no other proposal.
   const book = allOrders(sql).filter((o) => o.expiration > BigInt(nowS) && !o.inFlight);
   // Oldest first, as orders arrived: of two orders waiting to take, the earlier one takes first, as it would have on
@@ -378,13 +380,20 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
     const hashes = [p.taker.hash, ...p.makers.map((m) => m.hash)];
     // The book was read before the chain reads above, and a fetch or another pass can run during them. Checked
     // again here with no await before the mark: every order still booked, not in flight, and unfilled since the
-    // read. Otherwise this pass hands off nothing and the next one proposes from the book as it now is.
+    // read; none back on the book since; no deadline within the margin. Otherwise this pass hands off nothing and the
+    // next one proposes from the book as it now is.
     // The same booking, by `seq`: a hash removed and booked again since is a newer order with another time and
     // priority (Codex MATCHER R8 F1).
     const snap = new Map(book.map((o) => [o.hash, o]));
     // stopped by an outcome applied while this pass awaited its reads (adversary R27): nothing more is handed off
     if (getMeta(sql, 'stopped') !== null) return { handedOff: 0, resumeAt: null, finished: false };
-    if (hashes.some((h) => {
+    // The deadlines again with the clock as it is now: the reads may have taken a party, or the market, within
+    // EXPIRY_MARGIN_S (Codex MATCHER R10 F2).
+    const lateS = BigInt(Math.floor(deps.now() / 1000) + EXPIRY_MARGIN_S);
+    const closeNow = getMeta(sql, 'trading_close');
+    // A booking came back on the book during the reads (released, or part filled): it may now take, or be taken,
+    // ahead of this proposal, which the copy read before it cannot show (Codex MATCHER R10 F1).
+    if (getMeta(sql, 'book_back') !== backAtRead || (closeNow !== null && lateS >= BigInt(closeNow)) || [p.taker, ...p.makers].some((o) => o.expiration <= lateS) || hashes.some((h) => {
       const now = getOrder(sql, h);
       const was = snap.get(h);
       return !now || !was || now.seq !== was.seq || now.inFlight || now.filled !== was.filled;

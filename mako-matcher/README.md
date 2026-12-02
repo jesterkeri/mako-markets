@@ -73,6 +73,14 @@ Refusal codes: `bad_request`, `wrong_market`, `bad_expiration`, `expired`, `bad_
 `handedOff` and `handoff`: with `handoff` `accepted` or `unknown` the booking's match may still settle, and the booking is
 removed when it reports.
 
+An order's pass tries every waiting booking in arrival order, not only its own, so one request may hand off an older
+booking. `handedOff` and `handoff` report a hand-off only when the request's own booking is in it; a booking handed off
+in another request's pass learns it from the feed.
+
+The two public routes (`POST /market/:id/orders`, `GET /book/:id`) answer a CORS preflight and send
+`Access-Control-Allow-Origin: *`, so a page on any origin can call them. The signature is the order's only
+authentication and no cookie is read. The secret-guarded routes answer no preflight.
+
 ## Not built yet (operations track)
 
 Plan 10.1 `[r28]`: no product key is funded, nothing is deployed and no user trades until the operations track is

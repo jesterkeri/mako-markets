@@ -5,6 +5,10 @@
 //   DELETE /market/:id/orders/:hash    off-chain cancel; needs the shared secret in `x-matcher-secret` (the
 //                                      Next.js side that sends it is slice 3)
 //   GET    /book/:id                   the book feed, aggregated levels, at most 2 seconds old
+//
+// The two public routes (POST orders, GET book) allow any origin, preflight included (Codex MATCHER R10 F4: plan 6.2
+// has the browser call them directly). An order's signature is its only authentication and the book is public; no
+// cookie or credential is read, so an origin list would protect nothing. The secret-guarded routes answer no preflight.
 import type { Env } from './env';
 import { readBody } from './body';
 import { FEED_MAX_AGE_MS } from './config';
@@ -72,10 +76,36 @@ export async function serveBook(env: Env, id: string, deps: FeedDeps): Promise<R
   return out;
 }
 
+const CORS = { 'access-control-allow-origin': '*' };
+
+/// The same response with the public routes' CORS header (a forwarded or cached response's headers are immutable).
+function withCors(res: Response): Response {
+  const out = new Response(res.body, res);
+  for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
+  return out;
+}
+
+/// The public routes: `/market/:id/orders` (POST) and `/book/:id` (GET).
+function publicRoute(parts: string[]): string | null {
+  if (parts[0] === 'book' && parts.length === 2) return 'GET';
+  if (parts[0] === 'market' && parts[2] === 'orders' && parts.length === 3) return 'POST';
+  return null;
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    const url = new URL(req.url);
-    const parts = url.pathname.split('/').filter((p) => p !== '');
+    const parts = new URL(req.url).pathname.split('/').filter((p) => p !== '');
+    const method = publicRoute(parts);
+    if (method === null) return route(req, env, parts);
+    if (req.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: { ...CORS, 'access-control-allow-methods': method, 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' } });
+    }
+    return withCors(await route(req, env, parts));
+  },
+} satisfies ExportedHandler<Env>;
+
+async function route(req: Request, env: Env, parts: string[]): Promise<Response> {
+  {
 
     if (parts[0] === 'book' && parts.length === 2) {
       if (req.method !== 'GET') return json(405, { ok: false, code: 'method_not_allowed' });
@@ -110,5 +140,5 @@ export default {
       return json(parts.length === 3 || parts.length === 4 ? 405 : 404, { ok: false, code: 'not_found' });
     }
     return json(404, { ok: false, code: 'not_found' });
-  },
-} satisfies ExportedHandler<Env>;
+  }
+}

@@ -257,8 +257,11 @@ export function releaseInFlight(sql: SqlStorage, hashes: Hex[], now: number): vo
 /// A booking back on the book (released from a match, or part filled) can cross every NEWER booking, including ones
 /// searched while it was in flight that found nothing: all of them are waiting again, so each takes its turn in arrival
 /// order before any later order can take ahead of it or take it as a maker (adversary R29).
+/// Also counts each return in meta `book_back`: a pass that read the book before one hands off nothing (Codex MATCHER
+/// R10 F1).
 export function wakeFrom(sql: SqlStorage, seq: number): void {
   sql.exec(`UPDATE orders SET waiting = 1 WHERE seq >= ?`, seq);
+  sql.exec(`INSERT INTO meta (k, v) VALUES ('book_back', '1') ON CONFLICT (k) DO UPDATE SET v = CAST(v AS INTEGER) + 1`);
 }
 
 /// Records bookings removed as refused (see refused_drops).
