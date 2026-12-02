@@ -72,10 +72,13 @@ describe('low wallet balance', () => {
     const o = await run();
     expect(o).toMatchObject({ status: 'quiet', conditions: [] });
     expect(w.pings.at(-1)?.kind).toBe('ok');
-    expect(w.meta.walletAlerted).toEqual({});
+    // spec change (adversary pass 9, owner 2026-12-02): a top-up counts once it has held 15 minutes, so one stale high
+    // read cannot end the alert; nothing is said meanwhile
+    expect(Object.keys(w.meta.walletAlerted)).toEqual(['house-1']);
     w.now += 6 * 3600_000 + 300_000;
     await run();
     expect(w.messages).toHaveLength(1);
+    expect(w.meta.walletAlerted).toEqual({});
     w.extras.balances[HOUSE1.toLowerCase()] = MON; // falls again, well inside 6 hours of the first alert
     w.now += 300_000;
     await run();

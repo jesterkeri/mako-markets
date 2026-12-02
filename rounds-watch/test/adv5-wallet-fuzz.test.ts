@@ -31,7 +31,10 @@ describe('adversary 5: low wallet random walk', () => {
       w.meta.slotSince = 4_000_000_000; // no slot is judged here
       const T0 = 1_789_000_000;
       let lastSaid = -Infinity;
-      let clearedSince = true; // a read at or above the threshold happened since the last said
+      // a top-up held 15 minutes (every readable run at or above the threshold) since the last said; owner 2026-12-02
+      // (was: any one read at or above it)
+      let clearedSince = true;
+      let highSince: number | null = null;
       let lowNow = false;
       for (let k = 0; k < 500; k++) {
         const t = T0 + k * 300;
@@ -48,7 +51,11 @@ describe('adversary 5: low wallet random walk', () => {
         const o = await runWatch(cfg, deps(w));
         const readOk = !w.rpcDown && !w.extras.down && !w.extras.failBalance.has(KEEPER.toLowerCase());
         const said = w.meta.walletAlerted.keeper === t * 1000 && before !== JSON.stringify(w.meta.walletAlerted);
-        if (readOk && !lowNow) clearedSince = true;
+        if (readOk && !lowNow) {
+          highSince ??= t;
+          if (t - highSince >= 900) clearedSince = true;
+        }
+        if (readOk && lowNow) highSince = null;
         if (said) {
           if (!clearedSince && t * 1000 - lastSaid < BALANCE_REPEAT_MS) bad.push(`k ${k}: said again after ${(t * 1000 - lastSaid) / 3600_000} h`);
           lastSaid = t * 1000;

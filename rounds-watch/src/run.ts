@@ -24,7 +24,7 @@ import { REFUND_REASON, STATUS, WATCH_ABI } from './abi';
 import { send, type HttpResult, type Net } from './net';
 import { aggregate, decodeAggregate } from './multicall';
 import { rpcBatch, type RpcBatch, type RpcCall } from './rpc';
-import { balanceLine, BALANCE_REPEAT_MS, iso, readExtras, slotLine, slotsToJudge, SLOT_PENDING_MAX, STARTS_KEEP_S, type ExtraRead, type WalletCfg } from './extras';
+import { balanceLine, BALANCE_REPEAT_MS, iso, TOPUP_HOLD_MS, readExtras, slotLine, slotsToJudge, SLOT_PENDING_MAX, STARTS_KEEP_S, type ExtraRead, type WalletCfg } from './extras';
 import type { AlertKind, Evidence, Meta, PendingNoPrice } from './state';
 
 /// N21: a round unsettled this long after close is flagged.
@@ -137,6 +137,7 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     starts: [...(m.starts ?? [])],
     slotPending: [...(m.slotPending ?? [])],
     slotLost: m.slotLost ?? 0,
+    walletHighSince: { ...(m.walletHighSince ?? {}) },
     lastStatus: m.lastStatus ?? null,
     lastRunAt: m.lastRunAt ?? null,
   };
@@ -274,6 +275,8 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   // Wallet balances and the house state: ONE more request. A failed read is carried as null and never read as zero or
   // as "fine": it neither alerts nor clears (below), and the run is not reported ok.
   const extra = await readExtras(deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
+  // when the house and cap were read, for the slot lines (adversary pass 9: the run's start is earlier by every read)
+  const extraAtS = Math.floor(deps.net.now() / 1000);
   const wallets = walletDue(cfg, meta, extra, nowMs);
   let extrasUnread = wallets.unread;
   const extraDue: { line: string; said: (atMs: number) => void }[] = wallets.due;
@@ -289,7 +292,8 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
     const candidates = [...new Set([...meta.slotPending, ...slotsToJudge(nowS, cfg.intervalS, meta.slotSince)])].sort((a, b) => a - b);
     let next: number[] = [];
     for (const s of candidates) {
-      if (!pending.has(s) && (known.has(s) || meta.slotAlerted[String(s)] !== undefined)) continue;
+      // a round read since starts at it: never said, even if an earlier run found it missing (adversary pass 9)
+      if (known.has(s) || (!pending.has(s) && meta.slotAlerted[String(s)] !== undefined)) continue;
       next.push(s);
     }
     if (next.length > SLOT_PENDING_MAX) {
@@ -306,7 +310,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
     }
     for (const s of next) {
       extraDue.push({
-        line: slotLine(s, cfg.intervalS, cfg.houses, extra, nowS, (id) => rounds.find((r) => r.id === id)?.startTime),
+        line: slotLine(s, cfg.intervalS, cfg.houses, extra, extraAtS, (id) => rounds.find((r) => r.id === id)?.startTime),
         said: (atMs) => {
           meta.slotAlerted[String(s)] = atMs;
           meta.slotPending = meta.slotPending.filter((x) => x !== s);
@@ -492,9 +496,14 @@ function walletDue(cfg: WatchConfig, meta: Meta, extra: ExtraRead | null, nowMs:
       return;
     }
     if (b >= wl.thresholdWei) {
-      delete meta.walletAlerted[wl.label];
+      // Not said while at or above it, and topped up only once it has read so for TOPUP_HOLD_MS in a row: one high read
+      // from a lagging node must not end the alert, or the next low read is said at once (adversary pass 9; owner
+      // 2026-12-02: a top-up must hold 15 minutes).
+      const since = (meta.walletHighSince[wl.label] ??= nowMs);
+      if (nowMs - since >= TOPUP_HOLD_MS) delete meta.walletAlerted[wl.label];
       return;
     }
+    delete meta.walletHighSince[wl.label];
     const last = meta.walletAlerted[wl.label];
     if (last === undefined || nowMs - last >= BALANCE_REPEAT_MS) due.push({ line: balanceLine(wl, b), said: (atMs) => (meta.walletAlerted[wl.label] = atMs) });
   });

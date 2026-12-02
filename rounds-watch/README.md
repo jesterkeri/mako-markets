@@ -27,7 +27,8 @@ A one-sided round is not flagged: it never settles by design and refunds OneSide
 **Low wallet balance.** Each run reads the balance of the keeper, the two Rounds house creators and the pools
 resolver wallet (one Multicall3 request, together with the house state below). A wallet holding less than **3 days of
 its measured daily burn** (`src/thresholds.ts` cites each measurement) is said on Telegram when first seen and again
-no sooner than every 6 hours while it stays below; a top-up ends it. It is Telegram only: a low wallet does not hold
+no sooner than every 6 hours while it stays below; a top-up ends it once every read for 15 minutes shows it at or above
+the threshold (one stale read from a lagging node is not a top-up). It is Telegram only: a low wallet does not hold
 the Healthchecks check at `/fail`. If Telegram refuses the line, `/fail` is pinged with it in the body, also when the
 round read failed in the same run. A balance that could not be read neither alerts nor clears an alert, and with nothing else to say
 the run sends no ping, like any RPC failure.

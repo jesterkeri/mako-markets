@@ -34,6 +34,9 @@ export interface WalletCfg {
 
 /// A flagged wallet is said again no sooner than this while it stays below its threshold.
 export const BALANCE_REPEAT_MS = 6 * 3600_000;
+/// A balance at or above its threshold counts as a top-up (ending the alert) only once every read for this long has shown
+/// it so: one stale read from a lagging node is not a top-up (owner 2026-12-02).
+export const TOPUP_HOLD_MS = 15 * 60_000;
 /// Seconds past a slot's booking deadline before it is judged, so a booking sent at the scheduler's last chance (it
 /// stops 180 s before the contract's deadline) has landed in a block and been read.
 export const SLOT_GRACE_S = 60;
