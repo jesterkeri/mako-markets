@@ -3,9 +3,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Hex } from 'viem';
 import { alertEpisode, endEpisode, makeAlert, type Alert } from './alerts';
-import { allOrders, feedOrders, cancelOrder, recordCancel, deleteBelowNonce, deleteExpired, dropRefused, delMeta, getMeta, getOrder, markInFlight, marksOlderThan, migrate, releaseInFlight, setMeta, countOrders } from './book';
+import { allOrders, applyFill, feedOrders, cancelOrder, recordCancel, deleteBelowNonce, deleteByHash, deleteExpired, dropRefused, delMeta, getMeta, getOrder, markInFlight, marksOlderThan, migrate, releaseInFlight, setMeta, countOrders } from './book';
 import { applyOutcome, parseOutcome } from './outcome';
-import { blockNumber, checkChainId, ChainError, readLogs, readRefusedRoles, type ChainCtx } from './chain';
+import { blockNumber, checkChainId, ChainError, readLogs, readOrderStates, readRefusedRoles, type ChainCtx } from './chain';
 import { readBody } from './body';
 import { EXPIRY_MARGIN_S, STALE_MARK_MS, REFUSED_DROP_KEEP_MS, LOG_CHUNK_BLOCKS, MAX_LOG_CHUNKS_PER_TICK, ConfigError, readConfig, REQUEST_BUDGET_MS, ROLE_CHUNK, TICK_MS, TICK_WORK, IDLE_RECHECK_MS, type Config } from './config';
 import type { Env } from './env';
@@ -512,7 +512,7 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   } catch (err) {
     alertEpisode(sql, deps.now(), alert, 'log_read_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'error');
   }
-  await releaseStaleMarks(sql, deps, alert);
+  await releaseStaleMarks(state, cfg, deps, alert);
   // Every tick, idle or not, so each market drops a refused account's orders within one tick of the refusal, whether or
   // not it ever proposes that account (Codex MATCHER R6 F1, plan 6.2). Unreadable: kept and alerted; the matching pass
   // reads again and proposes nothing without it.
@@ -556,19 +556,34 @@ async function syncRefusals(sql: SqlStorage, deps: MarketDeps): Promise<Set<Hex>
 /// A mark set for a hand-off the settler never received (this object was replaced during the hand-off) would keep
 /// its orders out of every proposal for good. A mark older than STALE_MARK_MS that the settler does not hold is
 /// released. Unreadable settler: every mark is kept.
-async function releaseStaleMarks(sql: SqlStorage, deps: MarketDeps, alert: Alert): Promise<void> {
+/// The settler may also have lost its storage after a call settled, so its outcome never comes: each order's fill and
+/// cancel are read from the chain first and applied, so the book never takes back what settled (adversary R39). An
+/// unreadable chain keeps every mark too.
+async function releaseStaleMarks(state: DurableObjectState, cfg: Config, deps: MarketDeps, alert: Alert): Promise<void> {
+  const sql = state.storage.sql;
   if (marksOlderThan(sql, deps.now() - STALE_MARK_MS).length === 0) return;
   let held: Set<string>;
+  let onChain: Map<Hex, { filled: bigint; cancelled: boolean }>;
   try {
     held = await deps.held();
+    const chain = chainCtx(state, cfg, deps);
+    await chain.verify();
+    onChain = await readOrderStates(chain, marksOlderThan(sql, deps.now() - STALE_MARK_MS).filter((h) => !held.has(h)), ROLE_CHUNK);
   } catch {
     return;
   }
-  // Read again after the await: a mark set or released meanwhile is judged on its current state.
-  const free = marksOlderThan(sql, deps.now() - STALE_MARK_MS).filter((h) => !held.has(h));
+  // Read again after the awaits: a mark set or released meanwhile is judged on its current state, and only a mark
+  // whose chain state was read is released.
+  const free = marksOlderThan(sql, deps.now() - STALE_MARK_MS).filter((h) => !held.has(h) && onChain.has(h));
   if (free.length === 0) return;
+  for (const h of free) {
+    const c = onChain.get(h)!;
+    const o = getOrder(sql, h)!;
+    if (c.cancelled) deleteByHash(sql, h);
+    else if (c.filled > o.filled) applyFill(sql, h, c.filled - o.filled, deps.now());
+  }
   releaseInFlight(sql, free, deps.now());
-  alert('stale_mark_released', `${free.length} order(s) marked for a hand-off the settler does not hold`);
+  alert('stale_mark_released', `${free.length} order(s) marked for a hand-off the settler does not hold; fills read from the chain`);
 }
 
 /// Plan 6.2 "Cancels made on chain": `Cancelled` drops that order, `NonceIncremented` drops every order of that

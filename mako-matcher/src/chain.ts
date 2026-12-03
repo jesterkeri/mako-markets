@@ -140,6 +140,27 @@ export async function multicall(c: ChainCtx, reads: Read[]): Promise<ReadResult[
   }
 }
 
+/// Each order's on-chain state (filled, cancelled), in multicalls of at most `chunk` reads. Throws if any read fails:
+/// a caller must not act on a guessed state.
+export async function readOrderStates(c: ChainCtx, hashes: Hex[], chunk: number): Promise<Map<Hex, { filled: bigint; cancelled: boolean }>> {
+  const out = new Map<Hex, { filled: bigint; cancelled: boolean }>();
+  for (let i = 0; i < hashes.length; i += chunk) {
+    const part = hashes.slice(i, i + chunk);
+    const res = await multicall(c, part.map((h) => ({ target: c.exchange, data: encodeCall('orders', [h]) })));
+    if (res.some((r) => !r.success)) throw new ChainError('rpc_error', 'multicall');
+    part.forEach((h, j) => {
+      let ord: readonly [bigint, boolean];
+      try {
+        ord = decodeResult('orders', res[j].returnData) as readonly [bigint, boolean];
+      } catch {
+        throw new ChainError('bad_response', 'orders');
+      }
+      out.set(h, { filled: BigInt(ord[0]), cancelled: Boolean(ord[1]) });
+    });
+  }
+  return out;
+}
+
 export interface IntakeReads {
   market: MarketView;
   nonce: bigint;
