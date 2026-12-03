@@ -1,6 +1,7 @@
 // Crashes, restarts and key changes (plan 6.5 "State the settler keeps"): one transaction in flight, never a
 // double send, and the outcome always reaches the market.
 import { describe, expect, it } from 'vitest';
+import { STRAND_WAIT_MS } from '../src/settle';
 import { env } from 'cloudflare:workers';
 import type { Hex } from 'viem';
 import type { Env } from '../src/env';
@@ -101,6 +102,8 @@ describe('a crash between send and receipt', () => {
       const reserved = rows<{ reserved: string }>(sql, 'SELECT reserved FROM send_log')[0].reserved;
       r.w.confirmedNonce.set(op, 1n); // something else used the nonce
       await mk(sql).run();
+      r.w.nowMs += STRAND_WAIT_MS; // spec change (adversary R40): stranded only once it has looked so for STRAND_WAIT_MS
+      await mk(sql).run();
       expect(inflight(sql)).toBe(0);
       expect(rows(sql, 'SELECT status, charge FROM send_log')).toEqual([{ status: 'stranded', charge: reserved }]);
       expect(r.outcomes[0].body.applied).toBeUndefined();
@@ -145,6 +148,8 @@ describe('starting with a different key (plan 6.5)', () => {
       await inFlightUnderOp(sql, r, mk);
       r.w.confirmedNonce.set(op, 1n);
       await mk(sql).run();
+      r.w.nowMs += STRAND_WAIT_MS; // spec change (adversary R40): stranded only once it has looked so for STRAND_WAIT_MS
+      await mk(sql).run();
       expect(inflight(sql)).toBe(0);
       expect(r.outcomes[0].body.applied).toBeUndefined();
       expect(rows(sql, 'SELECT status FROM send_log')).toEqual([{ status: 'stranded' }]);
@@ -155,6 +160,8 @@ describe('starting with a different key (plan 6.5)', () => {
     await withSettler(async (sql, r, mk) => {
       await inFlightUnderOp(sql, r, mk);
       r.w.operators.delete(op);
+      await mk(sql).run();
+      r.w.nowMs += STRAND_WAIT_MS; // spec change (adversary R40): stranded only once it has looked so for STRAND_WAIT_MS
       await mk(sql).run();
       expect(inflight(sql)).toBe(0);
       expect(r.outcomes).toHaveLength(1);

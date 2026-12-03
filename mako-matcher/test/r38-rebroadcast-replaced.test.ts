@@ -2,6 +2,7 @@
 // transfer at its nonce; once that mines, the next tick strands the logged call (nonce passed, no receipt for its hash)
 // and its orders go back. Control: with nothing changed, the same signed bytes go out again.
 import { describe, expect, it } from 'vitest';
+import { STRAND_WAIT_MS } from '../src/settle';
 import { decodeMatch } from '../src/encode';
 import { DIRECT, drive, rows, withSettler } from './settle-helpers';
 
@@ -24,6 +25,8 @@ async function scenario(expire: boolean) {
     if (expire) r.w.nowMs = (EXPIRY_S + 5) * 1000;
     await s.run(); // re-broadcast or replacement
     await s.run(); // recovery after it mined
+    r.w.nowMs += STRAND_WAIT_MS; // spec change (adversary R40): a strand waits STRAND_WAIT_MS
+    await s.run();
     return { r, sql, logged };
   });
 }

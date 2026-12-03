@@ -52,6 +52,9 @@ export const SETTLE_BEFORE_RECEIPT = 4 + 3 * 11 + 7;
 /// One receipt poll, the two reads of a reverted receipt, and the outcome's report.
 const RECEIPT_TAIL = 4;
 export const RECEIPT_POLL_MS = 400;
+/// How long the logged nonce must stay passed with no receipt before the transaction is stranded: a provider fronting
+/// several nodes can show the nonce passed while the node answering receipts is a block or two behind (adversary R40).
+export const STRAND_WAIT_MS = 120_000;
 /// How many times one match is rebuilt without a party that failed a check, before it is held.
 const MAX_REBUILDS = 4;
 
@@ -566,6 +569,14 @@ export class Settler {
     // read passed its own nonce, and stranding it would hand settled orders back to the book.
     const late = await getReceipt(this.d.chain, row.hash);
     if (late) return this.onReceipt(row, late);
+    // Not on the first sighting: a mined call whose receipt a lagging node does not show yet would be stranded and its
+    // fills never reported (adversary R40). Stranded only once it has looked so for STRAND_WAIT_MS; until then it stays
+    // in flight and each tick reads the receipt again.
+    const key = `strand_seen:${row.hash}`;
+    const seen = this.meta(key);
+    if (seen === null) return this.setMeta(key, String(this.d.now()));
+    if (this.d.now() - Number(seen) < STRAND_WAIT_MS) return;
+    this.d.sql.exec(`DELETE FROM meta WHERE k LIKE 'strand_seen:%'`);
     this.d.sql.exec(`UPDATE send_log SET status = 'stranded', charge = reserved WHERE hash = ?`, row.hash);
     this.d.alert('stranded_transaction', `${row.hash}: ${why}; its orders go back to the book`);
     // Parties left out when the match was rebuilt are dropped here too: the market marked them in flight as well.
@@ -574,6 +585,7 @@ export class Settler {
 
   private async onReceipt(row: NonNullable<ReturnType<Settler['inFlight']>>, r: Receipt) {
     const d = this.d;
+    d.sql.exec(`DELETE FROM meta WHERE k LIKE 'strand_seen:%'`); // one transaction in flight at a time: any mark is its
     const p = parseProposal(JSON.parse(row.body))!;
     // Monad charges the gas limit: the charge replaces the reservation.
     const charge = BigInt(row.gas_limit) * (r.effectiveGasPrice ?? BigInt(row.max_fee));

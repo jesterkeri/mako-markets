@@ -1,5 +1,6 @@
 // Adversary attacks on the settler (plan 6.2, 6.3, 6.5). Each test names the spec rule it holds the code to.
 import { describe, expect, it } from 'vitest';
+import { STRAND_WAIT_MS } from '../src/settle';
 import type { Hex } from 'viem';
 import { drive, prop, rows, withSettler } from './settle-helpers';
 import { OP, type Rig } from './settle-world';
@@ -91,6 +92,8 @@ describe('adversary: orders left marked in flight (plan 6.2 "Report back")', () 
       await drive(mk(sql), p, 1);
       expect(r.w.sent).toHaveLength(1);
       r.w.confirmedNonce.set(op, 1n); // the nonce passes the logged one with no receipt: stranded
+      await mk(sql).run();
+      r.w.nowMs += STRAND_WAIT_MS; // spec change (adversary R40): stranded only once it has looked so for STRAND_WAIT_MS
       await mk(sql).run();
       expect(rows(sql, 'SELECT status FROM send_log')).toEqual([{ status: 'stranded' }]);
       const o = r.outcomes.at(-1)!.body;
