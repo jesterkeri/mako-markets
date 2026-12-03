@@ -134,6 +134,7 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     walletAlerted: { ...(m.walletAlerted ?? {}) },
     slotAlerted: { ...(m.slotAlerted ?? {}) },
     slotSince: m.slotSince ?? null,
+    slotJudgedTo: m.slotJudgedTo ?? null,
     starts: [...(m.starts ?? [])],
     slotPending: [...(m.slotPending ?? [])],
     slotLost: m.slotLost ?? 0,
@@ -160,17 +161,27 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
 
   meta.lastStatus = outcome.status;
   meta.lastRunAt = deps.net.now();
-  const committed = await deps.state.commit(acquired.token, meta, deps.net.now());
-  if (!committed.ok) outcome = { ...outcome, status: 'lease-lost' };
+  let committed = false;
+  try {
+    committed = (await deps.state.commit(acquired.token, meta, deps.net.now())).ok;
+  } catch (e) {
+    console.error(JSON.stringify({ watch: 'commit-threw', error: describeError(e) }));
+  }
 
   // An RPC failure sends no ping: a lasting one is caught by Healthchecks' missing pings, a brief one is not
   // worth an email.
   // The one exception: low-wallet lines Telegram refused during a failed round read (owner 2026-11-28: a failed
-  // Telegram send still reaches /fail).
+  // Telegram send still reaches /fail), whether or not the state was saved.
   if (outcome.status === 'rpc-error' && (outcome.refusedOnFail?.length ?? 0) > 0) {
     await deps.ping('fail', ['mako-rounds-watch', 'ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...outcome.refusedOnFail!].join('\n'));
   }
-  if (outcome.status === 'rpc-error' || outcome.status === 'lease-lost') return outcome;
+  if (!committed) {
+    // The state is not saved, so this run's deliveries repeat next run and the page cursor does not move. A Telegram
+    // failure still reaches /fail (adversary pass 10): the next run may fail the same way, and nothing else would say it.
+    if (outcome.status === 'telegram-failed') await deps.ping('fail', failureBody(outcome));
+    return { ...outcome, status: 'lease-lost' };
+  }
+  if (outcome.status === 'rpc-error') return outcome;
   if (outcome.status === 'telegram-failed' || outcome.conditions.length > 0) {
     const accepted = await deps.ping('fail', failureBody(outcome));
     // The page cursor is a delivery cursor: it moves past a page only once Healthchecks has that page. The
@@ -284,12 +295,16 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   // Slots: remember the start of every round read (a finished round still covers its slot), then judge each slot whose
   // booking deadline has passed. Not while the history scan has unread rounds: a missing round is then unproven.
   meta.slotSince ??= nowS;
-  meta.starts = [...new Set([...meta.starts, ...rounds.map((r) => r.startTime)])].filter((s) => s >= nowS - STARTS_KEEP_S).sort((a, b) => a - b);
+  // Kept back to the last judged slot too, so after a watch outage longer than 2 days a booked slot is not called missing.
+  const keepFrom = Math.min(nowS - STARTS_KEEP_S, meta.slotJudgedTo ?? meta.slotSince);
+  meta.starts = [...new Set([...meta.starts, ...rounds.map((r) => r.startTime)])].filter((s) => s >= keepFrom).sort((a, b) => a - b);
   if (meta.historyCursor > count) {
     const known = new Set(meta.starts);
     // A pending slot was already found with no round: it stays pending until Telegram confirms it, however old.
     const pending = new Set(meta.slotPending);
-    const candidates = [...new Set([...meta.slotPending, ...slotsToJudge(nowS, cfg.intervalS, meta.slotSince)])].sort((a, b) => a - b);
+    const fresh = slotsToJudge(nowS, cfg.intervalS, meta.slotSince, meta.slotJudgedTo);
+    if (fresh.length > 0) meta.slotJudgedTo = fresh[fresh.length - 1];
+    const candidates = [...new Set([...meta.slotPending, ...fresh])].sort((a, b) => a - b);
     let next: number[] = [];
     for (const s of candidates) {
       // a round read since starts at it: never said, even if an earlier run found it missing (adversary pass 9)
@@ -304,7 +319,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
     if (meta.slotLost > 0) {
       const lost = meta.slotLost;
       extraDue.push({
-        line: `${lost} older missed Rounds slot${lost === 1 ? '' : 's'} could not be said: more than ${SLOT_PENDING_MAX} were waiting for Telegram, so the oldest were dropped.`,
+        line: `${lost} older missed Rounds slot${lost === 1 ? '' : 's'} could not be said: more than ${SLOT_PENDING_MAX} were waiting to be said, so the oldest were dropped.`,
         said: () => (meta.slotLost -= lost),
       });
     }
@@ -467,7 +482,8 @@ export function alertLine(r: RoundView, kind: AlertKind, e: Evidence, nowS: numb
     cause = 'The API returned reports for both seconds. This watch did not verify them on chain or try to settle. Check the keeper and CRE first, then the verifier: a fee manager or a changed signing configuration would also stop settlement, and the round then refunds NoPrice at its deadline.';
   else if (e.start === 'missing' || e.close === 'missing')
     cause = 'A report is missing for that second; if it never appears, the round cannot settle and refunds NoPrice at its deadline.';
-  else cause = 'Report availability could not be checked; the next check repeats it.';
+  // Said once (adversary pass 10): no later check follows this alert, so it promises none.
+  else cause = 'Report availability could not be checked; this alert is not repeated, so check the Data Streams API by hand.';
   return `Round ${r.id} is UNSETTLED ${Math.floor((nowS - r.closeTime) / 60)} min after close. ${reports} ${cause}`;
 }
 

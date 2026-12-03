@@ -299,14 +299,24 @@ describe('missed Rounds slot', () => {
     expect(Object.keys(w.meta.slotAlerted)).toEqual([String(S)]);
   });
 
-  it('judges only slots within 6 hours of now, so a long outage cannot flood the chat', async () => {
-    w.meta.slotSince = S - 3 * 86_400; // the watch has been looking for days, and was not running
+  // Spec change (owner 2026-12-02, adversary pass 10): this was "judges only slots within 6 hours of now". After a watch
+  // outage every missed slot is said, a message's worth per run, each once.
+  it('after a 3-day watch outage says every missed slot, each once, over a few runs', async () => {
+    const since = S - 3 * 86_400; // the watch began looking 3 days ago, then stopped running
+    w.meta.slotSince = since;
+    w.meta.slotJudgedTo = null;
     w.meta.historyCursor = 1;
-    at(S + 2 * INTERVAL + 1000);
-    await run();
-    const said = Object.keys(w.meta.slotAlerted).map(Number);
-    expect(said.length).toBeGreaterThan(0);
-    expect(Math.min(...said)).toBeGreaterThan(S + 2 * INTERVAL + 1000 - 6 * 3600 - 1);
+    const end = S + 2 * INTERVAL + 1000;
+    const expected: number[] = [];
+    for (let s = Math.ceil((since + MIN_LEAD_S) / INTERVAL) * INTERVAL; s - MIN_LEAD_S + SLOT_GRACE_S <= end; s += INTERVAL) expected.push(s);
+    for (let k = 0; k < 10; k++) {
+      at(end + k * 300);
+      await run();
+    }
+    const said = w.messages.flatMap((m) => [...m.matchAll(/Rounds slot (\S+) has NO round/g)].map((x) => Date.parse(x[1]) / 1000));
+    expect(said.sort((a, b) => a - b)).toEqual(expected);
+    expect(w.messages.length).toBeGreaterThan(1); // more than one message's worth
+    expect(w.meta.slotPending).toEqual([]);
   });
 
   it('judges each missed slot separately', async () => {

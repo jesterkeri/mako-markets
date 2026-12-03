@@ -53,7 +53,9 @@ export interface Meta {
   /// When this watch first ran with slot judging (unix seconds): only slots whose booking deadline is at or after it are
   /// judged, since what it remembers of earlier rounds begins there.
   slotSince: number | null;
-  /// Start times of rounds already read, the last 2 days: a finished round still covers its slot.
+  /// The last slot judged (said missing, put in slotPending, or found booked); the next run judges only later slots.
+  slotJudgedTo: number | null;
+  /// Start times of rounds already read, the last 2 days and back to slotJudgedTo: a finished round still covers its slot.
   starts: number[];
   /// Slots found with no round whose alert Telegram has not confirmed yet: said every run until it is, however old
   /// (adversary pass 3; Codex ROUNDS_WATCH R1 F5), at most SLOT_PENDING_MAX of them.
@@ -75,6 +77,7 @@ export const INITIAL_META: Meta = {
   walletAlerted: {},
   slotAlerted: {},
   slotSince: null,
+  slotJudgedTo: null,
   starts: [],
   slotPending: [],
   slotLost: 0,

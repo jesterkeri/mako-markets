@@ -39,8 +39,9 @@ lead, plus 60 seconds) has passed with no round starting then is said once, nami
 this run read, with its time: whether that house held an unfinished round, and how many rounds were active against the
 cap. Those are facts, not why the scheduler skipped it (a run every 5 minutes cannot see the chain as the scheduler saw
 it; owner 2026-12-02): the scheduler's logs say why. Slots are judged only once every round has been read, only from the
-moment this watch first ran with slot judging, and only within 6 hours of now. A slot Telegram refuses stays pending
-until it is said, at most 84 of them; beyond that the oldest are dropped and how many is said.
+moment this watch first ran with slot judging, and every slot after the last one judged, so a slot missed while the watch
+was down is still said (owner 2026-12-02), a message's worth per run. A slot not yet said stays pending until Telegram
+confirms it, at most 84 of them; beyond that the oldest are dropped and how many is said.
 
 It holds no wallet key and sends nothing on-chain. It is separate from the keeper so it fails independently
 of it, and from the V4 watchdog, which by design holds no credentials and signs nothing.
@@ -48,7 +49,8 @@ of it, and from the V4 watchdog, which by design holds no credentials and signs 
 **Delivery.** Telegram (the watchdog's bot); an alert counts as said only when Telegram confirms it, and is
 retried every run until then. Healthchecks is the independent path: `/fail` while any round is in an alert
 condition or Telegram failed (the body carries the alert), `ok` otherwise; a watch that stops running is
-caught by missing pings. An RPC outage sends no ping, so a lasting one shows up as missing pings.
+caught by missing pings. An RPC outage sends no ping, so a lasting one shows up as missing pings. A Telegram failure in a
+run whose state could not be saved still pings `/fail`.
 
 ## Setup
 

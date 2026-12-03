@@ -40,12 +40,12 @@ export const TOPUP_HOLD_MS = 15 * 60_000;
 /// Seconds past a slot's booking deadline before it is judged, so a booking sent at the scheduler's last chance (it
 /// stops 180 s before the contract's deadline) has landed in a block and been read.
 export const SLOT_GRACE_S = 60;
-/// Only slots whose start is within this many seconds of now are judged, so a long outage cannot flood the chat.
-export const SLOT_LOOKBACK_S = 6 * 3600;
-/// Start times of rounds are remembered this long, so a booked slot is still known once its round has finished.
+/// Start times of rounds are remembered this long, and back to the last judged slot, so a booked slot is still known
+/// once its round has finished, however long the watch was down.
 export const STARTS_KEEP_S = 2 * 86_400;
-/// Missed-slot alerts Telegram has not confirmed are kept until it does, at most this many (a week of 2-hourly slots);
+/// Missed-slot alerts not yet confirmed by Telegram are kept until it does, at most this many (a week of 2-hourly slots);
 /// beyond that the oldest are dropped and their number is said with the next delivered message (Codex ROUNDS_WATCH R1 F5).
+/// After a watch outage every slot it missed joins them (owner 2026-12-02: say every missed slot).
 export const SLOT_PENDING_MAX = 84;
 
 export interface ExtraRead {
@@ -113,14 +113,14 @@ export function balanceLine(wl: WalletCfg, balance: bigint): string {
   );
 }
 
-/// The slot starts to judge now: deadline passed (plus grace), recent, and with a deadline at or after `since`, the first
-/// moment this watch was looking (what it remembers of earlier rounds begins there).
-export function slotsToJudge(nowS: number, intervalS: number, since: number): number[] {
+/// The slot starts to judge now: every slot after `judgedTo` (the last slot already judged; null before the first) whose
+/// deadline has passed (plus grace), with a deadline at or after `since`, the first moment this watch was looking (what
+/// it remembers of earlier rounds begins there). No look-back window: a slot missed during a watch outage is still judged
+/// (adversary pass 10; owner 2026-12-02).
+export function slotsToJudge(nowS: number, intervalS: number, since: number, judgedTo: number | null): number[] {
   const out: number[] = [];
-  const first = Math.ceil((nowS - SLOT_LOOKBACK_S) / intervalS) * intervalS;
-  for (let s = first; s - MIN_LEAD_S + SLOT_GRACE_S <= nowS; s += intervalS) {
-    if (s - MIN_LEAD_S >= since) out.push(s);
-  }
+  const first = Math.max(Math.ceil((since + MIN_LEAD_S) / intervalS) * intervalS, judgedTo === null ? -Infinity : judgedTo + intervalS);
+  for (let s = first; s - MIN_LEAD_S + SLOT_GRACE_S <= nowS; s += intervalS) out.push(s);
   return out;
 }
 
