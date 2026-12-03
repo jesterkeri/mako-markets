@@ -13,7 +13,7 @@ crons = ["1,6,11,16,21,26,31,36,41,46,51,56 * * * *"]
 
 [limits]
 cpu_ms = 5000
-# Every fetch and every Durable Object call counts; must stay >= WORST_CASE_SUBREQUESTS in src/constants.ts (16 + 3 = 19).
+# Every fetch and every Durable Object call counts; must stay >= WORST_CASE_SUBREQUESTS in src/constants.ts (16 + 4 = 20).
 subrequests = 20
 
 [[durable_objects.bindings]]

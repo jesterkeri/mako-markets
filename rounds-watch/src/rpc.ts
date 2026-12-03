@@ -33,7 +33,7 @@ export async function rpcBatch(net: Net, url: string, calls: RpcCall[]): Promise
   const answers: Promise<HttpResult>[] = [];
   for (let i = 0; i < calls.length; i++) {
     const last = lastCall.get(net);
-    if (last !== undefined && last + CALL_SPACING_MS > net.now()) await net.sleep(last + CALL_SPACING_MS - net.now());
+    if (last !== undefined && last + CALL_SPACING_MS > net.now()) await net.sleep(Math.min(CALL_SPACING_MS, last + CALL_SPACING_MS - net.now())); // capped: a clock stepped back must not sleep for the step (pass 19)
     lastCall.set(net, net.now());
     const body = JSON.stringify({ jsonrpc: '2.0', id: i, method: calls[i].method, params: calls[i].params });
     answers.push(send(net, url, { method: 'POST', headers: { 'content-type': 'application/json' }, body }));

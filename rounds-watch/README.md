@@ -67,7 +67,7 @@ remembered, and every later run, an RPC outage included, pings `/fail` with its 
 3. Set `ROUNDS_ADDRESS` in `wrangler.toml` `[vars]` once the contract is deployed, then `pnpm deploy`. The wallet addresses
    and `INTERVAL_S` in `[vars]` must match keeper/ and rounds-scheduler/.
 
-Each run makes at most 16 outbound requests (`MAX_REQUESTS`) and 3 Durable Object calls, 19 of the 20 allowed; the
+Each run makes at most 16 outbound requests (`MAX_REQUESTS`) and 4 Durable Object calls (acquire, a commit tried at most twice, the Healthchecks cursor), all 20 allowed; the
 worst path driven in `test/budget.test.ts` makes 13. Reads stop 2 requests below the cap and 25 seconds before the run's
 120-second deadline, so Telegram and the Healthchecks fallback always have both left.
 
