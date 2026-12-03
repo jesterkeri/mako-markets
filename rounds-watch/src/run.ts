@@ -326,8 +326,9 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   // Wallet balances and the house state: ONE more request. A failed read is carried as null and never read as zero or
   // as "fine": it neither alerts nor clears (below), and the run is not reported ok.
   const extra = await readExtras(nowS, deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
-  // when the house and cap were read, for the slot lines (adversary pass 9: the run's start is earlier by every read)
-  const extraAtS = Math.floor(deps.net.now() / 1000);
+  // when the house and cap were true, for the slot lines: the time of the block they were read at (adversary pass 20; a
+  // lagging node's block is up to 15 minutes old), else the time of the read (pass 9)
+  const extraAtS = extra ? extra.atS : Math.floor(deps.net.now() / 1000);
   const wallets = walletDue(cfg, meta, extra, nowMs);
   let extrasUnread = wallets.unread;
   const extraDue: { line: string; said: (atMs: number) => void }[] = wallets.due;
@@ -561,8 +562,9 @@ function walletDue(cfg: WatchConfig, meta: Meta, extra: ExtraRead | null, nowMs:
       // Not said while at or above it, and topped up only once it has read so for TOPUP_HOLD_MS in a row: one high read
       // from a lagging node must not end the alert, or the next low read is said at once (adversary pass 9; owner
       // 2026-12-02: a top-up must hold 15 minutes). Timed by the read's own block time, not the Worker clock: a node stuck
-      // on one block must not run the hold out (adversary pass 18).
-      const blockMs = extra!.atS * 1000;
+      // on one block must not run the hold out (adversary pass 18), and never ahead of the Worker clock: a future-stamped
+      // block must not run it out early either (adversary pass 20).
+      const blockMs = Math.min(extra!.atS * 1000, nowMs);
       const since = (meta.walletHighSince[wl.label] ??= blockMs);
       if (blockMs - since >= TOPUP_HOLD_MS) delete meta.walletAlerted[wl.label];
       return;
