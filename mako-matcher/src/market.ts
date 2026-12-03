@@ -608,7 +608,7 @@ async function sweepCancels(state: DurableObjectState, cfg: Config, deps: Market
   // The admin's closeEarly lowers the close and no order crossing may ever show it (adversary R45): the stored close
   // only ever moves earlier (a lagging node shows the old, later one), and the next tick removes every order as closed.
   const stored = getMeta(sql, 'trading_close');
-  if (stored !== null && read.tradingClose < BigInt(stored)) setMeta(sql, 'trading_close', read.tradingClose.toString());
+  if (stored !== null && read.tradingClose !== null && read.tradingClose < BigInt(stored)) setMeta(sql, 'trading_close', read.tradingClose.toString());
   const states = read.orders;
   rows.forEach((r, i) => {
     if (states[i].cancelled) cancelOrder(sql, r.hash);

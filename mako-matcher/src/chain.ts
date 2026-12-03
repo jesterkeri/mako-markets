@@ -167,7 +167,7 @@ export async function readCancelStates(
   c: ChainCtx,
   orders: { hash: Hex; maker: Hex }[],
   marketId: bigint,
-): Promise<{ orders: { cancelled: boolean; nonce: bigint }[]; tradingClose: bigint }> {
+): Promise<{ orders: { cancelled: boolean; nonce: bigint }[]; tradingClose: bigint | null }> {
   const res = await multicall(c, [
     ...orders.flatMap((o) => [
       { target: c.exchange, data: encodeCall('orders', [o.hash]) },
@@ -184,7 +184,8 @@ export async function readCancelStates(
         cancelled: Boolean((decodeResult('orders', res[2 * i].returnData) as readonly [bigint, boolean])[1]),
         nonce: BigInt(decodeResult('nonces', res[2 * i + 1].returnData) as bigint),
       })),
-      tradingClose: market.tradingClose,
+      // status 0 is the zero struct: a node that has not seen the market's creation knows no close (adversary R47)
+      tradingClose: market.status === 0 ? null : market.tradingClose,
     };
   } catch {
     throw new ChainError('bad_response', 'orders');
