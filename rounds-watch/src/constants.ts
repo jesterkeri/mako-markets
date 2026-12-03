@@ -3,9 +3,9 @@
 // rounds-scheduler/src/constants.ts).
 
 /// Outbound requests per run, set in index.ts's makeNet. The worst path (every report check, Telegram, Healthchecks) is
-/// 3 RPC reads (roundCount and DURATION, then one Multicall3 round read) + 1 RPC read for the wallet balances and house
-/// state (Multicall3, one request) + 2 Data Streams reports for each of 4 rounds (MAX_CHECKS_PER_RUN) + Telegram +
-/// Healthchecks = 14, with the same 2 spare as before (test/budget.test.ts drives it).
+/// 2 RPC reads (the head read: roundCount, DURATION and the block, one Multicall3 request; then one Multicall3 round read
+/// pinned to that block) + 1 RPC read for the wallet balances and house state (Multicall3, one request) + 2 Data Streams
+/// reports for each of 4 rounds (MAX_CHECKS_PER_RUN) + Telegram + Healthchecks = 13 (test/budget.test.ts drives it).
 export const MAX_REQUESTS = 16;
 
 /// Durable Object calls in one run: acquire, commit, and advanceHcCursor. Cloudflare counts every call to a Durable

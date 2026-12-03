@@ -116,11 +116,13 @@ export function balanceLine(wl: WalletCfg, balance: bigint): string {
 /// The slot starts to judge now: every slot after `judgedTo` (the last slot already judged; null before the first) whose
 /// deadline has passed (plus grace), with a deadline at or after `since`, the first moment this watch was looking (what
 /// it remembers of earlier rounds begins there). No look-back window: a slot missed during a watch outage is still judged
-/// (adversary pass 10; owner 2026-12-02).
-export function slotsToJudge(nowS: number, intervalS: number, since: number, judgedTo: number | null): number[] {
+/// (adversary pass 10; owner 2026-12-02). Only slots whose deadline is at or before `headS`, the time of the block the
+/// rounds were read at: the contract refuses a booking after the deadline, so that block holds every booking the slot
+/// can have, and a lagging node's older block judges nothing it cannot see (adversary pass 11).
+export function slotsToJudge(nowS: number, intervalS: number, since: number, judgedTo: number | null, headS: number): number[] {
   const out: number[] = [];
   const first = Math.max(Math.ceil((since + MIN_LEAD_S) / intervalS) * intervalS, judgedTo === null ? -Infinity : judgedTo + intervalS);
-  for (let s = first; s - MIN_LEAD_S + SLOT_GRACE_S <= nowS; s += intervalS) out.push(s);
+  for (let s = first; s - MIN_LEAD_S + SLOT_GRACE_S <= nowS && s - MIN_LEAD_S <= headS; s += intervalS) out.push(s);
   return out;
 }
 

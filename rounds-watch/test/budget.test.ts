@@ -25,7 +25,7 @@ describe('subrequests in one run', () => {
     expect(WORST_CASE_SUBREQUESTS).toBeLessThanOrEqual(LIMIT);
   });
 
-  it('the worst path makes exactly 14 requests and 3 Durable Object calls, under the net cap and the limit', async () => {
+  it('the worst path makes exactly 13 requests and 3 Durable Object calls, under the net cap and the limit', async () => {
     const nowS = Math.floor(Date.now() / 1000);
     const w: World = freshWorld();
     // started 50 minutes ago, 15-minute rounds: closed 35 minutes ago, past the 30-minute alert
@@ -77,8 +77,8 @@ describe('subrequests in one run', () => {
     expect(w.requests.ds).toBe(2 * MAX_CHECKS_PER_RUN);
     expect(counted.telegram).toBe(1);
     expect(counted.healthchecks).toBe(1);
-    expect(w.requests.rpc).toBe(4); // roundCount, DURATION, the round reads, the wallet balances and house state
-    expect(counted.fetches).toBe(14);
+    expect(w.requests.rpc).toBe(3); // the head read (count, duration, block), the round reads, the wallet balances and house state
+    expect(counted.fetches).toBe(13);
     expect(doCalls).toEqual(['acquire', 'commit', 'advanceHcCursor']);
     expect(counted.fetches).toBeLessThanOrEqual(MAX_REQUESTS);
     expect(counted.fetches + doCalls.length).toBeLessThanOrEqual(LIMIT);

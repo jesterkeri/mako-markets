@@ -10,6 +10,7 @@ import type { WatchConfig, WatchDeps } from '../src/run';
 import { MAX_REQUESTS } from '../src/constants';
 import { AGGREGATE3_ABI, MULTICALL3 } from '../src/multicall';
 import { answerExtra, freshExtras, isExtra, MON, type ExtraWorld } from './extras-fake';
+import { answerBlock } from './block-fake';
 import fixture from '../../keeper/test/fixtures/fixture-btcusd-1789529160.json';
 
 export const RPC = 'https://rpc.test';
@@ -60,6 +61,8 @@ export interface World {
   extras: ExtraWorld;
   rpcDown: boolean;
   requests: { rpc: number; ds: number };
+  /// Seconds the node's head lags real time (a lagging node answers the state of an older block).
+  headLagS?: number;
 }
 
 export const freshWorld = (): World => ({
@@ -104,6 +107,8 @@ function roundResult(r: R) {
 export function makeFetch(w: World): typeof fetch {
   const answerRead = (data: Hex): { ok: true; result: Hex } | { ok: false } => {
     if (isExtra(data)) return answerExtra(w.extras, data);
+    const b = answerBlock(data, Math.floor(w.now / 1000) - (w.headLagS ?? 0));
+    if (b) return { ok: true, result: b };
     const { functionName, args } = decodeFunctionData({ abi: WATCH_ABI, data });
     if (functionName === 'roundCount') return { ok: true, result: encodeAbiParameters([{ type: 'uint256' }], [BigInt(w.rounds.length)]) };
     if (functionName === 'DURATION') return { ok: true, result: encodeAbiParameters([{ type: 'uint64' }], [900n]) };

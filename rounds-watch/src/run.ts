@@ -22,8 +22,8 @@ import { decodeFunctionResult, encodeFunctionData, type Hex } from 'viem';
 import { readReport, reportHeaders, reportPath, type HmacHex } from '../../rounds-delivery/src/index';
 import { REFUND_REASON, STATUS, WATCH_ABI } from './abi';
 import { send, type HttpResult, type Net } from './net';
-import { aggregate, decodeAggregate } from './multicall';
-import { rpcBatch, type RpcBatch, type RpcCall } from './rpc';
+import { aggregate, BLOCK_ABI, decodeAggregate, MULTICALL3 } from './multicall';
+import { rpcBatch, type RpcBatch } from './rpc';
 import { balanceLine, BALANCE_REPEAT_MS, iso, TOPUP_HOLD_MS, readExtras, slotLine, slotsToJudge, SLOT_PENDING_MAX, STARTS_KEEP_S, type ExtraRead, type WalletCfg } from './extras';
 import type { AlertKind, Evidence, Meta, PendingNoPrice } from './state';
 
@@ -178,7 +178,8 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
   if (!committed) {
     // The state is not saved, so this run's deliveries repeat next run and the page cursor does not move. A Telegram
     // failure still reaches /fail (adversary pass 10): the next run may fail the same way, and nothing else would say it.
-    if (outcome.status === 'telegram-failed') await deps.ping('fail', failureBody(outcome));
+    // So does a round in an alert condition (adversary pass 11): /fail whenever Telegram failed or a round is in alert.
+    if (outcome.status === 'telegram-failed' || (outcome.status !== 'rpc-error' && outcome.conditions.length > 0)) await deps.ping('fail', failureBody(outcome));
     return { ...outcome, status: 'lease-lost' };
   }
   if (outcome.status === 'rpc-error') return outcome;
@@ -206,14 +207,23 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
 }
 
 async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: number): Promise<WatchOutcome> {
-  const call = (data: Hex): RpcCall => ({ method: 'eth_call', params: [{ to: cfg.roundsAddress, data }, 'latest'] });
-  const head = await rpcBatch(deps.net, cfg.rpcUrl, [
-    call(encodeFunctionData({ abi: WATCH_ABI, functionName: 'roundCount' })),
-    call(encodeFunctionData({ abi: WATCH_ABI, functionName: 'DURATION' })),
-  ]);
-  if (!head.ok || !head.items[0].ok || !head.items[1].ok) return walletsOnFail(cfg, deps, meta, nowS, rpcFail('head', head));
-  const count = Number(decodeFunctionResult({ abi: WATCH_ABI, functionName: 'roundCount', data: head.items[0].result as Hex }));
-  const duration = Number(decodeFunctionResult({ abi: WATCH_ABI, functionName: 'DURATION', data: head.items[1].result as Hex }));
+  // ONE call reads the round count, the duration, and the block it ran at with that block's time, so the count is known
+  // to be the state at that time; every round read below is pinned to the same block. A lagging node then shows an old
+  // time, and slots are judged only up to it (adversary pass 11; Codex ROUNDS_WATCH R1: pin a consistent block).
+  const headReads = [
+    { target: cfg.roundsAddress, data: encodeFunctionData({ abi: WATCH_ABI, functionName: 'roundCount' }) },
+    { target: cfg.roundsAddress, data: encodeFunctionData({ abi: WATCH_ABI, functionName: 'DURATION' }) },
+    { target: MULTICALL3, data: encodeFunctionData({ abi: BLOCK_ABI, functionName: 'getBlockNumber' }) },
+    { target: MULTICALL3, data: encodeFunctionData({ abi: BLOCK_ABI, functionName: 'getCurrentBlockTimestamp' }) },
+  ];
+  const head = await rpcBatch(deps.net, cfg.rpcUrl, [aggregate(headReads)]);
+  if (!head.ok || !head.items[0].ok) return walletsOnFail(cfg, deps, meta, nowS, rpcFail('head', head));
+  const hv = decodeAggregate(head.items[0].result, headReads.length);
+  if (hv === null || hv.some((x) => !x.success)) return walletsOnFail(cfg, deps, meta, nowS, rpcFail('head-decode', head));
+  const count = Number(decodeFunctionResult({ abi: WATCH_ABI, functionName: 'roundCount', data: hv[0].returnData }));
+  const duration = Number(decodeFunctionResult({ abi: WATCH_ABI, functionName: 'DURATION', data: hv[1].returnData }));
+  const block = '0x' + (decodeFunctionResult({ abi: BLOCK_ABI, functionName: 'getBlockNumber', data: hv[2].returnData }) as bigint).toString(16);
+  const headS = Number(decodeFunctionResult({ abi: BLOCK_ABI, functionName: 'getCurrentBlockTimestamp', data: hv[3].returnData }) as bigint);
 
   // Two sources, so an old round can never hide a newer one (Codex T2.0d r1): every active round, and the
   // next new ids from the history cursor, which always moves forward. NoPrice alerts waiting for Telegram
@@ -235,7 +245,10 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
     // a plain batch of up to 80 reads would fail most of them on every run (measured 2026-09-29). Every id
     // here exists (fresh ids stop at roundCount), so any failed read fails the run: reported, never skipped.
     const res = await rpcBatch(deps.net, cfg.rpcUrl, [
-      aggregate(ids.map((id) => ({ target: cfg.roundsAddress, data: encodeFunctionData({ abi: WATCH_ABI, functionName: 'roundOf', args: [BigInt(id)] }) }))),
+      aggregate(
+        ids.map((id) => ({ target: cfg.roundsAddress, data: encodeFunctionData({ abi: WATCH_ABI, functionName: 'roundOf', args: [BigInt(id)] }) })),
+        block,
+      ),
     ]);
     if (!res.ok || !res.items[0].ok) return walletsOnFail(cfg, deps, meta, nowS, rpcFail('rounds', res, ids));
     const results = decodeAggregate(res.items[0].result, ids.length);
@@ -302,7 +315,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
     const known = new Set(meta.starts);
     // A pending slot was already found with no round: it stays pending until Telegram confirms it, however old.
     const pending = new Set(meta.slotPending);
-    const fresh = slotsToJudge(nowS, cfg.intervalS, meta.slotSince, meta.slotJudgedTo);
+    const fresh = slotsToJudge(nowS, cfg.intervalS, meta.slotSince, meta.slotJudgedTo, headS);
     if (fresh.length > 0) meta.slotJudgedTo = fresh[fresh.length - 1];
     const candidates = [...new Set([...meta.slotPending, ...fresh])].sort((a, b) => a - b);
     let next: number[] = [];
@@ -348,11 +361,12 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
     if (checked.has(round.id)) continue;
     if (checked.size >= MAX_CHECKS_PER_RUN) break;
     checked.add(round.id);
-    meta.evidence[String(round.id)] = {
-      start: await reportState(cfg, deps, round.startTime),
-      close: await reportState(cfg, deps, round.closeTime),
-      at: deps.net.now(),
-    };
+    // A check the run had no time or requests left to make is not evidence: the round stays due and unsaid, and a later
+    // run asks (adversary pass 11: it was stored as "unknown (deadline)" and the alert said once without a check).
+    const start = await reportState(cfg, deps, round.startTime);
+    const close = start === null ? null : await reportState(cfg, deps, round.closeTime);
+    if (start === null || close === null) break;
+    meta.evidence[String(round.id)] = { start, close, at: deps.net.now() };
   }
 
   const ready = due.filter(({ round }) => meta.evidence[String(round.id)] !== undefined);
@@ -455,10 +469,12 @@ export function failureBody(o: WatchOutcome): string {
   return out.join('\n');
 }
 
-async function reportState(cfg: WatchConfig, deps: WatchDeps, boundary: number): Promise<ReportState> {
+/// What the Data Streams API answered for one second; null when no request was made (no time or requests left).
+async function reportState(cfg: WatchConfig, deps: WatchDeps, boundary: number): Promise<ReportState | null> {
   const path = reportPath(boundary);
   const headers = await reportHeaders(path, cfg.datastreamsKey, cfg.datastreamsSecret, String(deps.net.now()), deps.hmac);
   const res = await send(deps.net, cfg.datastreamsUrl + path, { method: 'GET', headers });
+  if (!res.ok && (res.kind === 'deadline' || res.kind === 'budget')) return null;
   if (!res.ok && res.status === undefined) return `unknown (${res.kind})`;
   const r = readReport(res.ok ? res.status : (res.status as number), res.ok ? res.text : (res.text ?? ''), null, boundary);
   if (r.ok) return 'exists';

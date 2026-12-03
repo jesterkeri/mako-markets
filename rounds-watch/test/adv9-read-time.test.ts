@@ -30,8 +30,8 @@ describe('adversary 9: the time in a missed-slot alert is the time of the read',
       const isRpc = String(input).startsWith('https://rpc.test');
       if (isRpc) {
         rpcCalls++;
-        // head (2 calls), rounds (none: no rounds exist), then the one Multicall3 request that reads balances and houses
-        if (rpcCalls === 3) extrasReadAtMs = w.now;
+        // head (1 call since pass 11), rounds (none: no rounds exist), then the one Multicall3 request that reads balances and houses
+        if (rpcCalls === 2) extrasReadAtMs = w.now;
       }
       const res = await chain(input, init);
       if (isRpc) w.now += 8_000;

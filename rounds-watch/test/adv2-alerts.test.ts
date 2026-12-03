@@ -1,7 +1,7 @@
 // Second adversary pass on e80f3b0 (low-wallet and missed-slot alerts). Each test names an alert the owner is owed, or a
 // claim an alert makes, that the code gets wrong. Uses the package's own fake chain (world.ts); nothing leaves the machine.
 
-import { encodeFunctionData, encodeFunctionResult, type Hex } from 'viem';
+import { decodeFunctionData, encodeFunctionData, encodeFunctionResult, type Hex } from 'viem';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { STATUS, WATCH_ABI } from '../src/abi';
 import { MAX_REQUESTS } from '../src/constants';
@@ -46,11 +46,17 @@ describe('a low wallet is said whenever the wallet read itself works', () => {
   it('says the low keeper when the rounds contract answers roundCount with empty data (a lagging or broken node)', async () => {
     w.meta.slotSince = 4_000_000_000;
     w.extras.balances[KEEPER.toLowerCase()] = MON; // threshold 3: really low
-    const d = depsWith((c) =>
-      c.params[0].to.toLowerCase() === ROUNDS.toLowerCase() && c.params[0].data === roundCountData
-        ? Response.json({ jsonrpc: '2.0', id: c.id, result: '0x' })
-        : null,
-    );
+    // the first request is the head read (one Multicall3 call): roundCount answers success with empty data
+    const d = depsWith((c, n) => {
+      if (n !== 0) return null;
+      const calls = decodeFunctionData({ abi: AGGREGATE3_ABI, data: c.params[0].data }).args![0] as readonly { target: Hex; callData: Hex }[];
+      expect(calls[0].callData).toBe(roundCountData);
+      return Response.json({
+        jsonrpc: '2.0',
+        id: c.id,
+        result: encodeFunctionResult({ abi: AGGREGATE3_ABI, functionName: 'aggregate3', result: calls.map(() => ({ success: true, returnData: '0x' as Hex })) }),
+      });
+    });
     const o = await runWatch(cfg, d);
     expect(o.status).toBe('rpc-error'); // the round read is bad, so no ok ping: that part is right
     expect(w.messages.join('\n')).toContain('keeper'); // but the wallet really is low, and its read is a separate request
@@ -60,9 +66,9 @@ describe('a low wallet is said whenever the wallet read itself works', () => {
     w.meta.slotSince = 4_000_000_000;
     w.rounds = [round(S - 3600)];
     w.extras.balances[KEEPER.toLowerCase()] = MON;
-    // the first Multicall3 request is the round read: answer success=true with return data that is not a Round
+    // the second request is the round read (the head read is the first): answer success=true with data that is not a Round
     const d = depsWith((c, n) =>
-      c.params[0].to.toLowerCase() === MULTICALL3.toLowerCase() && n === 2
+      c.params[0].to.toLowerCase() === MULTICALL3.toLowerCase() && n === 1
         ? Response.json({
             jsonrpc: '2.0',
             id: c.id,

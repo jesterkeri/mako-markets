@@ -40,7 +40,9 @@ this run read, with its time: whether that house held an unfinished round, and h
 cap. Those are facts, not why the scheduler skipped it (a run every 5 minutes cannot see the chain as the scheduler saw
 it; owner 2026-12-02): the scheduler's logs say why. Slots are judged only once every round has been read, only from the
 moment this watch first ran with slot judging, and every slot after the last one judged, so a slot missed while the watch
-was down is still said (owner 2026-12-02), a message's worth per run. A slot not yet said stays pending until Telegram
+was down is still said (owner 2026-12-02), a message's worth per run. The round count and every round read come from
+one block, read with its time, and a slot is judged only once that block's time is past its booking deadline (the
+contract refuses later bookings), so a lagging node cannot make a booked slot look missing. A slot not yet said stays pending until Telegram
 confirms it, at most 84 of them; beyond that the oldest are dropped and how many is said.
 
 It holds no wallet key and sends nothing on-chain. It is separate from the keeper so it fails independently
@@ -61,7 +63,7 @@ run whose state could not be saved still pings `/fail`.
    and `INTERVAL_S` in `[vars]` must match keeper/ and rounds-scheduler/.
 
 Each run makes at most 16 outbound requests (`MAX_REQUESTS`) and 3 Durable Object calls, 19 of the 20 allowed; the
-worst path driven in `test/budget.test.ts` makes 14. Reads stop 2 requests below the cap and 25 seconds before the run's
+worst path driven in `test/budget.test.ts` makes 13. Reads stop 2 requests below the cap and 25 seconds before the run's
 120-second deadline, so Telegram and the Healthchecks fallback always have both left.
 
 ## Development

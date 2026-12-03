@@ -10,6 +10,7 @@ import { REFUND_REASON, STATUS, WATCH_ABI } from '../src/abi';
 import { makeNet } from '../src/net';
 import { multicallAnswer } from './multicall-fake';
 import { answerExtra, freshExtras, isExtra, type ExtraWorld } from './extras-fake';
+import { answerBlock } from './block-fake';
 import { cfg as worldCfg, HOUSE1, HOUSE2 } from './world';
 import { healthchecksAccepted, runWatch, UNSETTLED_ALERT_S, type WatchConfig, type WatchDeps } from '../src/run';
 import { INITIAL_META, type Meta } from '../src/state';
@@ -106,6 +107,8 @@ function readItem(data: Hex): unknown {
     const a = answerExtra(w.extras, data);
     return a.ok ? { result: a.result } : { error: { code: 3, message: 'execution reverted' } };
   }
+  const b = answerBlock(data, Math.floor(w.now / 1000));
+  if (b) return { result: b };
   const { functionName, args } = decodeFunctionData({ abi: WATCH_ABI, data });
   if (functionName === 'roundOf' && w.failReads.has(Number(args![0]))) return { error: { code: 3, message: 'execution reverted' } };
   return { result: answerRead(data) };
