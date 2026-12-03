@@ -62,7 +62,7 @@ export interface ExtraRead {
 export const HEAD_STALE_S = 15 * 60;
 
 /// The ONE Multicall3 request that reads every wallet balance and the house state, with the time of the block it read.
-/// Null when the request failed as a whole, or when that block is more than HEAD_STALE_S behind `nowS` (a different or
+/// Null when the request failed as a whole, or when that block is more than HEAD_STALE_S from `nowS` (a different or
 /// stuck node answered it: its balances could end a low-wallet alert early, adversary pass 15); any single read that
 /// failed is null in its place, never zero.
 export async function readExtras(
@@ -101,7 +101,7 @@ export async function readExtras(
   } catch {
     return null;
   }
-  if (nowS - atS > HEAD_STALE_S) return null;
+  if (Math.abs(nowS - atS) > HEAD_STALE_S) return null;
   return {
     balances: wallets.map((_, i) => word(i, 'getEthBalance')),
     houseActive: [word(n, 'creatorActiveRound'), word(n + 1, 'creatorActiveRound')],

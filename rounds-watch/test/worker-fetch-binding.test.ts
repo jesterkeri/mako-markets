@@ -43,7 +43,8 @@ describe('scheduled() calls fetch the way workerd requires', () => {
       const nowS = BigInt(Math.floor(Date.now() / 1000));
       const answers = head
         ? [word(0n), word(900n), word(nowS), word(nowS)].map((returnData) => ({ success: true, returnData }))
-        : inner.map(() => ({ success: true, returnData: word(1000n * 10n ** 18n) }));
+        : // its block time (pass 15 added it to this read) is now; every other read 1,000 MON
+          inner.map((x) => ({ success: true, returnData: x.callData === headSelectors[3] ? word(nowS) : word(1000n * 10n ** 18n) }));
       return Promise.resolve(Response.json({ jsonrpc: '2.0', id: c.id, result: encodeFunctionResult({ abi: AGGREGATE3_ABI, functionName: 'aggregate3', result: answers }) }));
     } as typeof fetch;
     const logs: string[] = [];

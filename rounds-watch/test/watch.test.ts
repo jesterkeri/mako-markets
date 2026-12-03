@@ -414,8 +414,11 @@ describe('Healthchecks pages through a backlog larger than it stores', () => {
     }
     const sizes = w.pings.map((p) => new TextEncoder().encode(p.body).length);
     expect(Math.max(...sizes)).toBeLessThanOrEqual(100_000);
-    const total = w.pings.at(-1)?.body.match(/: (\d+) of (\d+) alert lines/);
-    expect(Number(total?.[2])).toBe(N); // every line has its report check by now
+    const body = w.pings.at(-1)!.body;
+    const total = body.match(/: (\d+) of (\d+) alert lines/);
+    // the count includes the wallet and slot lines the ping carries whole (adversary pass 16)
+    const whole = body.split('\n').filter((l) => /^(Wallet |Rounds slot |\d+ older missed)/.test(l)).length;
+    expect(Number(total?.[2])).toBe(N + whole); // every round line has its report check by now
     expect(Number(total?.[1])).toBeLessThan(N); // and one ping cannot carry them all
     const tail = new RegExp(`Round ${N} REFUNDED NoPrice\\. At [^\\n]*start \\S+ exists, close \\S+ exists\\.`);
     expect(w.pings.slice(-3).some((p) => tail.test(p.body))).toBe(true);

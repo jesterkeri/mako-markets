@@ -8,9 +8,9 @@
 /// reports for each of 4 rounds (MAX_CHECKS_PER_RUN) + Telegram + Healthchecks = 13 (test/budget.test.ts drives it).
 export const MAX_REQUESTS = 16;
 
-/// Durable Object calls in one run: acquire, commit, and advanceHcCursor. Cloudflare counts every call to a Durable
+/// Durable Object calls in one run: acquire, commit (tried twice if the first throws), and advanceHcCursor. Cloudflare counts every call to a Durable
 /// Object against `subrequests` as well as every fetch (developers.cloudflare.com/workers/platform/limits/#subrequests).
-export const DO_CALLS = 3;
+export const DO_CALLS = 4;
 
 /// wrangler.toml's [limits] subrequests must stay at or above this (test/budget.test.ts reads both).
 export const WORST_CASE_SUBREQUESTS = MAX_REQUESTS + DO_CALLS;

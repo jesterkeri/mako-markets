@@ -29,7 +29,7 @@ import type { AlertKind, Evidence, Meta, PendingNoPrice } from './state';
 
 /// N21: a round unsettled this long after close is flagged.
 export const UNSETTLED_ALERT_S = 30 * 60;
-/// A head block older than HEAD_STALE_S by the Worker's clock is a node stuck in the past: the run is an RPC failure (no
+/// A head block more than HEAD_STALE_S from the Worker's clock (stuck in the past, or stamped in the future): the run is an RPC failure (no
 /// ping, so Healthchecks' missing pings say it), never a quiet `ok` (adversary pass 14).
 export { HEAD_STALE_S };
 /// New round ids read per run by the history scan. Rounds are created far more slowly than 40 per 5 minutes.
@@ -168,10 +168,16 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
   if (outcome.status === 'telegram-failed' || (outcome.refusedOnFail?.length ?? 0) > 0) meta.failOwedAt ??= deps.net.now();
   const owedAt = meta.failOwedAt;
   let committed = false;
-  try {
-    committed = (await deps.state.commit(acquired.token, meta, deps.net.now())).ok;
-  } catch (e) {
-    console.error(JSON.stringify({ watch: 'commit-threw', error: describeError(e) }));
+  // A commit that THREW is tried once more (adversary pass 16: one transient failure repeated every delivered line next
+  // run); a refused one (the lease is gone) is not. If the first was saved and only its answer lost, the second is
+  // refused and the run ends as lease-lost with its state saved.
+  for (let tries = 0; tries < 2; tries++) {
+    try {
+      committed = (await deps.state.commit(acquired.token, meta, deps.net.now())).ok;
+      break;
+    } catch (e) {
+      console.error(JSON.stringify({ watch: 'commit-threw', error: describeError(e) }));
+    }
   }
 
   // An RPC failure sends no ping: a lasting one is caught by Healthchecks' missing pings, a brief one is not
@@ -234,7 +240,8 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   const duration = Number(decodeFunctionResult({ abi: WATCH_ABI, functionName: 'DURATION', data: hv[1].returnData }));
   const block = '0x' + (decodeFunctionResult({ abi: BLOCK_ABI, functionName: 'getBlockNumber', data: hv[2].returnData }) as bigint).toString(16);
   const headS = Number(decodeFunctionResult({ abi: BLOCK_ABI, functionName: 'getCurrentBlockTimestamp', data: hv[3].returnData }) as bigint);
-  if (nowS - headS > HEAD_STALE_S) return walletsOnFail(cfg, deps, meta, nowS, rpcFail('head-stale', head));
+  // ahead as well as behind (adversary pass 16): a node stamping the future would judge rounds closed long ago
+  if (Math.abs(nowS - headS) > HEAD_STALE_S) return walletsOnFail(cfg, deps, meta, nowS, rpcFail('head-stale', head));
 
   // Two sources, so an old round can never hide a newer one (Codex T2.0d r1): every active round, and the
   // next new ids from the history cursor, which always moves forward. NoPrice alerts waiting for Telegram
@@ -476,7 +483,10 @@ export function failureBody(o: WatchOutcome): string {
   if (shown < o.conditions.length) out.push(`+${o.conditions.length - shown} more conditions`);
   if (o.status === 'telegram-failed') {
     const page = o.hcPage ?? [];
-    out.push(`TELEGRAM DELIVERY FAILED: ${page.length} of ${o.lines.length} alert lines in this ping; the rest rotate into the next pings.`);
+    // every line carried counts: wallet and slot lines always ride whole, round lines page (adversary pass 16)
+    const extra = o.extraLines ?? [];
+    const rest = page.length < o.lines.length ? '; the rest rotate into the next pings' : '';
+    out.push(`TELEGRAM DELIVERY FAILED: ${extra.length + page.length} of ${extra.length + o.lines.length} alert lines in this ping${rest}.`);
     out.push(...(o.extraLines ?? []), ...page);
   }
   return out.join('\n');
