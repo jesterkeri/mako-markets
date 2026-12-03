@@ -157,9 +157,11 @@ describe('one match at a time (plan 6.2)', () => {
       const s = mk(sql);
       await drive(s, p);
       await drive(s, p);
+      await drive(s, p); // spec change (adversary R44): a simulated cash drop stands on the second sighting
       expect(r.w.sent).toHaveLength(1);
       expect(r.outcomes[0].body.applied).toHaveLength(2);
-      expect(r.outcomes[1].body.dropped).toEqual([{ hash: p.taker.hash, reason: 'insufficient_cash' }]);
+      expect(r.outcomes[1].body.dropped ?? []).toEqual([]);
+      expect(r.outcomes[2].body.dropped).toEqual([{ hash: p.taker.hash, reason: 'insufficient_cash' }]);
       expect(failures(sql)).toEqual([]);
     });
   });

@@ -56,6 +56,8 @@ export const RECEIPT_POLL_MS = 400;
 /// How long the logged nonce must stay passed with no receipt before the transaction is stranded: a provider fronting
 /// several nodes can show the nonce passed while the node answering receipts is a block or two behind (adversary R40).
 export const STRAND_WAIT_MS = 120_000;
+/// How long a simulated drop waits for a second simulation to show the same revert for the same order (adversary R44).
+export const SIM_CONFIRM_MS = 10 * 60_000;
 /// How many times one match is rebuilt without a party that failed a check, before it is held.
 const MAX_REBUILDS = 4;
 
@@ -541,12 +543,14 @@ export class Settler {
       // paused, or its key no longer an operator (adversary R38: the first broadcast failed and the node came back
       // later). Then a zero-value transfer to itself takes that nonce instead, so the call can never mine; the nonce
       // passing with no receipt for the logged hash strands it on a later tick and its orders go back.
+      // The chain reads first, the clock after them: no await sits between the clock check and the broadcast below
+      // (adversary R44: the deadline was checked, then two slow reads ran, and the call went out expired).
+      const stopped = (await readPaused(d.chain)) || !(await readIsOperator(d.chain, row.sender));
       const lateS = BigInt(Math.floor(d.now() / 1000) + EXPIRY_MARGIN_S);
       const doomed =
+        stopped ||
         (p.tradingClose !== undefined && lateS >= BigInt(p.tradingClose)) ||
-        allRecs(p).some((x) => BigInt(x.order.expiration) <= lateS) ||
-        (await readPaused(d.chain)) ||
-        !(await readIsOperator(d.chain, row.sender));
+        allRecs(p).some((x) => BigInt(x.order.expiration) <= lateS);
       try {
         let raw = row.raw;
         if (doomed) {
@@ -663,6 +667,22 @@ export class Settler {
       return done();
     };
     const name = rev.name;
+    // A party's cash, shares, position or role can change either way, so a simulation answered by a node behind the
+    // latest block can show an order unfunded or refused that is not (adversary R44, the class of R43's nonce drop). A
+    // simulated drop for those reasons stands only when an earlier simulation within SIM_CONFIRM_MS showed the same
+    // revert for the same order; the first time, the parties go back and a later tick tries again. A mined revert stands.
+    const confirmed = (h: Hex | undefined): boolean => {
+      if (ctx.sent || !h) return true;
+      const now = this.d.now();
+      this.d.sql.exec(`DELETE FROM meta WHERE k LIKE 'sim_drop:%' AND CAST(v AS INTEGER) <= ?`, now - SIM_CONFIRM_MS);
+      const key = `sim_drop:${h}:${name}`;
+      if (this.meta(key) !== null) {
+        this.d.sql.exec(`DELETE FROM meta WHERE k = ?`, key);
+        return true;
+      }
+      this.setMeta(key, String(now));
+      return false;
+    };
 
     // Out of gas, or InsufficientGas, in a SENT transaction: rules 1 to 5 (plan 6.2).
     // (a sent revert always has its trace here: with none, onReceipt has already stopped the market)
@@ -703,6 +723,7 @@ export class Settler {
       case 'Expired':
       case 'Overfill':
       case 'PartyRefused':
+        if (name === 'PartyRefused' && !confirmed(hash)) return done();
         // plan 6.2: drops that order and alerts (a matcher error; adversary R31)
         drop(hash, name.toLowerCase());
         this.d.alert('match_order_dropped', `${name} ${hash ?? '(no hash)'}: a matcher error; the order is dropped`);
@@ -733,6 +754,7 @@ export class Settler {
       case 'InsufficientCash':
       case 'InsufficientShares':
       case 'PositionCap':
+        if (!confirmed(hash)) return done();
         drop(hash, name === 'PositionCap' ? 'position_cap' : name === 'InsufficientCash' ? 'insufficient_cash' : 'insufficient_shares', 'other');
         return done();
       default:

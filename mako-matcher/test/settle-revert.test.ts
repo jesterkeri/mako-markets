@@ -65,6 +65,12 @@ describe('found in the simulation: nothing is sent, nothing is counted', () => {
         r.w.sim = () => ({ revert: { name: row.name, args: row.args } });
         // a nonce bump the latest block shows (adversary R43: the settler drops only on a confirmed bump)
         if (row.name === 'NonceMismatch') r.w.nonces.set(MAKER.toLowerCase() as Hex, 1n);
+        // spec change (adversary R44): a simulated drop for cash, shares, position or role stands on the second sighting
+        if (['InsufficientCash', 'InsufficientShares', 'PositionCap', 'PartyRefused'].includes(row.name)) {
+          await drive(mk(sql), DIRECT());
+          expect(r.outcomes[0].body.dropped ?? []).toEqual([]);
+          r.outcomes.length = 0;
+        }
         await drive(mk(sql), DIRECT());
         expect(r.w.sent).toEqual([]);
         expect(failures(sql)).toEqual([]);

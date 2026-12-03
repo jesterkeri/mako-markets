@@ -19,7 +19,9 @@ describe('adversary R31: every order-dropping row of the 6.2 revert table that s
       await withSettler(async (sql, r, mk) => {
         r.w.sim = () => ({ revert: { name: row.name, args: row.args } });
         await drive(mk(sql), DIRECT());
-        expect(r.outcomes[0].body.dropped).toHaveLength(1); // the order is dropped, as the table says
+        // spec change (adversary R44): a simulated PartyRefused drop stands on the second sighting
+        if (row.name === 'PartyRefused') await drive(mk(sql), DIRECT());
+        expect(r.outcomes.at(-1)!.body.dropped).toHaveLength(1); // the order is dropped, as the table says
         expect(r.alerts).not.toEqual([]); // and the table says "and alerts"
       });
     });
