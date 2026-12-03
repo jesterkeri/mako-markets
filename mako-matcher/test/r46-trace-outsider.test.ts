@@ -53,7 +53,7 @@ describe('a sighting is kept while the match goes back for another party', () =>
       const orig = r.w.hooks!;
       // during the first proposal one of them answers as a supported Safe (a node ahead of a change), so it is first
       // seen lost on the second proposal, when the other three are confirmed
-      const safe = V.safes.safeMaker1.address.toLowerCase();
+      const safe = V.safes.safeMaker1.address.toLowerCase() as `0x${string}`;
       r.w.hooks = async (m, params) => {
         if (proposal === 1 && String(params[0]).toLowerCase() === late) {
           if (m === 'eth_getCode') return { result: r.w.code.get(safe) ?? '0x' };

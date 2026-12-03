@@ -58,6 +58,11 @@ export const RECEIPT_POLL_MS = 400;
 export const STRAND_WAIT_MS = 120_000;
 /// How long a simulated drop waits for a second simulation to show the same revert for the same order (adversary R44).
 export const SIM_CONFIRM_MS = 10 * 60_000;
+/// For this long after a receipt, the gas estimate is asked at that receipt's block, not at `latest`: a node behind the
+/// receipt then has no such block and the match is held, instead of a clean simulation on the state before our own last
+/// transaction (adversary R48; plan 6.2 "only after the previous transaction's receipt"). Later, `latest` again: an old
+/// block would refuse a call that state since then allows.
+export const SIM_FLOOR_MS = 60_000;
 /// How many times one match is rebuilt without a party that failed a check, before it is held.
 const MAX_REBUILDS = 4;
 
@@ -441,7 +446,9 @@ export class Settler {
         continue;
       }
 
-      const est = await estimateGas(d.chain, sender, data);
+      const floor = this.meta('sim_floor');
+      const f = floor ? (JSON.parse(floor) as { block: string; at: number }) : null;
+      const est = await estimateGas(d.chain, sender, data, f && d.now() - f.at < SIM_FLOOR_MS ? BigInt(f.block) : undefined);
       if (!est.ok) return this.hold(p0, 'estimate_failed', 'eth_estimateGas failed after a clean simulation; the match is held', dropped);
       gasLimit = (((est.gas * 11n + 9n) / 10n + 999n) / 1000n) * 1000n;
       break;
@@ -617,6 +624,7 @@ export class Settler {
     const d = this.d;
     d.sql.exec(`DELETE FROM meta WHERE k LIKE 'strand_seen:%'`); // one transaction in flight at a time: any mark is its
     const p = parseProposal(JSON.parse(row.body))!;
+    if (r.blockNumber != null) this.setMeta('sim_floor', JSON.stringify({ block: r.blockNumber.toString(), at: d.now() }));
     // Monad charges the gas limit: the charge replaces the reservation.
     const charge = BigInt(row.gas_limit) * (r.effectiveGasPrice ?? BigInt(row.max_fee));
     // Once per transaction: a reverted one reads the chain again below, and a failed read retries this whole step

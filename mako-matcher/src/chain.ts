@@ -340,8 +340,9 @@ export async function priorityFee(c: ChainCtx): Promise<bigint> {
   return qty(await must(c, 'eth_maxPriorityFeePerGas', []), 'eth_maxPriorityFeePerGas');
 }
 
-export async function estimateGas(c: ChainCtx, from: Hex, data: Hex): Promise<{ ok: true; gas: bigint } | { ok: false; kind: string }> {
-  const r = await rpc(c.net, c.rpcUrl, 'eth_estimateGas', [{ from, to: c.exchange, data }, 'latest']);
+/// At `latest`, or at `block` when given (the settler's floor: its previous receipt's block).
+export async function estimateGas(c: ChainCtx, from: Hex, data: Hex, block?: bigint): Promise<{ ok: true; gas: bigint } | { ok: false; kind: string }> {
+  const r = await rpc(c.net, c.rpcUrl, 'eth_estimateGas', [{ from, to: c.exchange, data }, block === undefined ? 'latest' : `0x${block.toString(16)}`]);
   if (r.ok) return { ok: true, gas: qty(r.result, 'eth_estimateGas') };
   // A revert is an answer (the trace already told us why); anything else is the node failing.
   if (r.kind === 'rpc_error') return { ok: false, kind: 'reverted' };
