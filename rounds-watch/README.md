@@ -3,7 +3,7 @@
 The independent alarm for rounds (TASKS T2.0d, INVARIANTS N21). Every 5 minutes it reads MakoRoundsV1 and
 tells Joshua, once per round:
 
-- a two-sided round still **unsettled 30 minutes after close**;
+- a two-sided round still **unsettled 30 minutes after close**, by the time of the block it was read at;
 - a round that **refunded NoPrice**;
 
 and, for each, what the Data Streams API returned for **both** of the round's seconds, with the time it
@@ -41,8 +41,8 @@ cap. Those are facts, not why the scheduler skipped it (a run every 5 minutes ca
 it; owner 2026-12-02): the scheduler's logs say why. Slots are judged only once every round has been read, only from the
 moment this watch first ran with slot judging, and every slot after the last one judged, so a slot missed while the watch
 was down is still said (owner 2026-12-02), a message's worth per run. The round count and every round read come from
-one block, read with its time, and a slot is judged only once that block's time is past its booking deadline (the
-contract refuses later bookings), so a lagging node cannot make a booked slot look missing. A slot not yet said stays pending until Telegram
+one block, read with its time, and a slot is judged only once that block's time is strictly past its booking deadline
+(the contract still accepts a booking in the deadline's own second and refuses later ones), so a lagging node cannot make a booked slot look missing. A slot not yet said stays pending until Telegram
 confirms it, at most 84 of them; beyond that the oldest are dropped and how many is said.
 
 It holds no wallet key and sends nothing on-chain. It is separate from the keeper so it fails independently

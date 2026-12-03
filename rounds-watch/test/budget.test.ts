@@ -28,6 +28,7 @@ describe('subrequests in one run', () => {
   it('the worst path makes exactly 13 requests and 3 Durable Object calls, under the net cap and the limit', async () => {
     const nowS = Math.floor(Date.now() / 1000);
     const w: World = freshWorld();
+    w.now = nowS * 1000; // the fake chain's head block is at the same time as the Worker's clock (adversary pass 12)
     // started 50 minutes ago, 15-minute rounds: closed 35 minutes ago, past the 30-minute alert
     w.rounds = Array.from({ length: 9 }, () => ({ start: nowS - 3000, status: STATUS.Active, up: 1n, down: 1n }));
     const chain = makeFetch(w);
