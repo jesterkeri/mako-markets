@@ -29,6 +29,9 @@ import type { AlertKind, Evidence, Meta, PendingNoPrice } from './state';
 
 /// N21: a round unsettled this long after close is flagged.
 export const UNSETTLED_ALERT_S = 30 * 60;
+/// A head block older than this by the Worker's clock is a node stuck in the past, not a view of the chain now: the run
+/// is an RPC failure (no ping, so Healthchecks' missing pings say it), never a quiet `ok` (adversary pass 14).
+export const HEAD_STALE_S = 15 * 60;
 /// New round ids read per run by the history scan. Rounds are created far more slowly than 40 per 5 minutes.
 export const MAX_SCAN = 40;
 /// Active round ids read per run. The contract caps non-terminal rounds at MAX_ACTIVE_ROUNDS (10), so all are
@@ -173,11 +176,14 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
 
   // An RPC failure sends no ping: a lasting one is caught by Healthchecks' missing pings, a brief one is not
   // worth an email.
-  // The one exception: low-wallet lines Telegram refused during a failed round read (owner 2026-11-28: a failed
-  // Telegram send still reaches /fail), whether or not the state was saved.
+  // The exceptions: low-wallet lines Telegram refused during a failed round read (owner 2026-11-28: a failed
+  // Telegram send still reaches /fail), whether or not the state was saved; and a Telegram failure still owed to /fail
+  // from an earlier run (adversary pass 14: an RPC outage must not hold it back).
   let rpcFailAccepted = false;
-  if (outcome.status === 'rpc-error' && (outcome.refusedOnFail?.length ?? 0) > 0) {
-    rpcFailAccepted = await deps.ping('fail', ['mako-rounds-watch', 'ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...outcome.refusedOnFail!].join('\n'));
+  const refused = outcome.refusedOnFail ?? [];
+  if (outcome.status === 'rpc-error' && (refused.length > 0 || owedAt !== null)) {
+    const body = ['mako-rounds-watch', ...(refused.length > 0 ? ['ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...refused] : ['ROUND READ FAILED', `TELEGRAM DELIVERY FAILED at ${iso(Math.floor(owedAt! / 1000))}; no /fail for it was accepted until now.`])];
+    rpcFailAccepted = await deps.ping('fail', body.join('\n'));
   }
   if (!committed) {
     // The state is not saved, so this run's deliveries repeat next run and the page cursor does not move. A Telegram
@@ -228,6 +234,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   const duration = Number(decodeFunctionResult({ abi: WATCH_ABI, functionName: 'DURATION', data: hv[1].returnData }));
   const block = '0x' + (decodeFunctionResult({ abi: BLOCK_ABI, functionName: 'getBlockNumber', data: hv[2].returnData }) as bigint).toString(16);
   const headS = Number(decodeFunctionResult({ abi: BLOCK_ABI, functionName: 'getCurrentBlockTimestamp', data: hv[3].returnData }) as bigint);
+  if (nowS - headS > HEAD_STALE_S) return walletsOnFail(cfg, deps, meta, nowS, rpcFail('head-stale', head));
 
   // Two sources, so an old round can never hide a newer one (Codex T2.0d r1): every active round, and the
   // next new ids from the history cursor, which always moves forward. NoPrice alerts waiting for Telegram

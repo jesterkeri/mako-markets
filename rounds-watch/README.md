@@ -51,9 +51,10 @@ of it, and from the V4 watchdog, which by design holds no credentials and signs 
 **Delivery.** Telegram (the watchdog's bot); an alert counts as said only when Telegram confirms it, and is
 retried every run until then. Healthchecks is the independent path: `/fail` while any round is in an alert
 condition or Telegram failed (the body carries the alert), `ok` otherwise; a watch that stops running is
-caught by missing pings. An RPC outage sends no ping, so a lasting one shows up as missing pings. A Telegram failure in a
+caught by missing pings. An RPC outage sends no ping, so a lasting one shows up as missing pings; so does a node whose head block is more
+than 15 minutes behind the Worker's clock (it shows the past, not the chain now). A Telegram failure in a
 run whose state could not be saved still pings `/fail`. A Telegram failure whose `/fail` Healthchecks did not accept is
-remembered, and every later run pings `/fail` with its time until Healthchecks accepts one.
+remembered, and every later run, an RPC outage included, pings `/fail` with its time until Healthchecks accepts one.
 
 ## Setup
 
