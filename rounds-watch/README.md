@@ -3,7 +3,7 @@
 The independent alarm for rounds (TASKS T2.0d, INVARIANTS N21). Every 5 minutes it reads MakoRoundsV1 and
 tells Joshua, once per round:
 
-- a two-sided round still **unsettled 30 minutes after close**, by the time of the block it was read at;
+- a two-sided round still **unsettled 30 minutes after close**, by both the time of the block it was read at and the Worker clock;
 - a round that **refunded NoPrice**;
 
 and, for each, what the Data Streams API returned for **both** of the round's seconds, with the time it

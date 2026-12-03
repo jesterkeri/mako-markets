@@ -188,7 +188,7 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
   let rpcFailAccepted = false;
   const refused = outcome.refusedOnFail ?? [];
   if (outcome.status === 'rpc-error' && (refused.length > 0 || owedAt !== null)) {
-    const body = ['mako-rounds-watch', ...(refused.length > 0 ? ['ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...refused] : ['ROUND READ FAILED', `TELEGRAM DELIVERY FAILED at ${iso(Math.floor(owedAt! / 1000))}; no /fail for it was accepted until now.`])];
+    const body = ['mako-rounds-watch', ...(refused.length > 0 ? ['ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...refused] : ['A CHAIN READ FAILED this run (rounds, balances or house state)', `TELEGRAM DELIVERY FAILED at ${iso(Math.floor(owedAt! / 1000))}; no /fail for it was accepted until now.`])];
     rpcFailAccepted = await deps.ping('fail', body.join('\n'));
   }
   if (!committed) {
@@ -303,11 +303,13 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   // What is in an alert condition now, and what has not been said yet.
   const conditions: string[] = [];
   const due: { round: RoundView; kind: AlertKind }[] = [];
+  // Unsettled is judged by the EARLIER of the block's time and the Worker's clock: a lagging node's old block can show a
+  // round still active that has since settled (adversary pass 12), and a node stamped ahead (within HEAD_STALE_S) would
+  // say it early (adversary pass 17).
+  const seenS = Math.min(headS, nowS);
   for (const r of rounds) {
-    // Judged by the time of the block the round was read at, not the Worker's clock (adversary pass 12): a lagging node's
-    // old block can show a round as still active that has since settled.
-    if (r.status === STATUS.Active && r.twoSided && headS - r.closeTime >= UNSETTLED_ALERT_S) {
-      conditions.push(`round ${r.id} unsettled ${Math.floor((headS - r.closeTime) / 60)} min after close`);
+    if (r.status === STATUS.Active && r.twoSided && seenS - r.closeTime >= UNSETTLED_ALERT_S) {
+      conditions.push(`round ${r.id} unsettled ${Math.floor((seenS - r.closeTime) / 60)} min after close`);
       if (meta.alerted[String(r.id)]?.unsettled === undefined) due.push({ round: r, kind: 'unsettled' });
     }
   }
@@ -390,7 +392,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   }
 
   const ready = due.filter(({ round }) => meta.evidence[String(round.id)] !== undefined);
-  const lines = ready.map(({ round, kind }) => alertLine(round, kind, meta.evidence[String(round.id)], headS));
+  const lines = ready.map(({ round, kind }) => alertLine(round, kind, meta.evidence[String(round.id)], seenS));
   const extraLines = extraDue.map((e) => e.line);
 
   // Telegram: as many whole lines as fit in one message, wallet and slot lines first; only those count as delivered on
@@ -505,7 +507,7 @@ async function reportState(cfg: WatchConfig, deps: WatchDeps, boundary: number):
   return `unknown (${r.reason})`;
 }
 
-export function alertLine(r: RoundView, kind: AlertKind, e: Evidence, headS: number): string {
+export function alertLine(r: RoundView, kind: AlertKind, e: Evidence, seenS: number): string {
   const checkedAt = iso(Math.floor(e.at / 1000));
   const reports = `At ${checkedAt} the Data Streams API returned: start ${iso(r.startTime)} ${e.start}, close ${iso(r.closeTime)} ${e.close}.`;
   if (kind === 'no-price') {
@@ -523,7 +525,7 @@ export function alertLine(r: RoundView, kind: AlertKind, e: Evidence, headS: num
     cause = 'A report is missing for that second; if it never appears, the round cannot settle and refunds NoPrice at its deadline.';
   // Said once (adversary pass 10): no later check follows this alert, so it promises none.
   else cause = 'Report availability could not be checked; this alert is not repeated, so check the Data Streams API by hand.';
-  return `Round ${r.id} is UNSETTLED ${Math.floor((headS - r.closeTime) / 60)} min after close. ${reports} ${cause}`;
+  return `Round ${r.id} is UNSETTLED ${Math.floor((seenS - r.closeTime) / 60)} min after close. ${reports} ${cause}`;
 }
 
 /// An error's type and a sanitized message, safe for logs: no URL, no Telegram token, no long hex, at most 160 chars.
