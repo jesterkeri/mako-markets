@@ -551,6 +551,13 @@ export class Settler {
         if (doomed) {
           const fee = BigInt(row.max_fee);
           raw = await d.signRaw({ chainId: d.chain.chainId, nonce: row.nonce, gas: 21_000n, maxFeePerGas: fee, maxPriorityFeePerGas: fee, to: row.sender, data: '0x' });
+          // Logged before it is broadcast, like every transaction the key signs (plan 6.3; adversary R42). Reserved 0:
+          // it shares the logged call's nonce, so only one of the two can mine, and that call's reservation stays
+          // counted. Status 'replacement' tells the reconciliation it is the settler's own zero-value transfer.
+          d.sql.exec(
+            `INSERT OR IGNORE INTO send_log (hash, sender, nonce, gas_limit, max_fee, reserved, charge, utc_day, market_id, status, at) VALUES (?, ?, ?, '21000', ?, '0', NULL, ?, ?, 'replacement', ?)`,
+            keccak256(raw), row.sender, row.nonce, fee.toString(), row.utc_day, row.market_id, d.now(),
+          );
           this.alertOnce('rebroadcast_replaced', `the logged call ${row.hash} would now revert; a zero-value transfer takes its nonce and its orders go back`);
         }
         this.spent++;
