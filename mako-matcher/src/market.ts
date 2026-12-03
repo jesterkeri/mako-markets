@@ -506,9 +506,15 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   }
   try {
     await readCancels(state, cfg, deps);
-    await sweepCancels(state, cfg, deps);
   } catch (err) {
     alertEpisode(sql, deps.now(), alert, 'log_read_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'error');
+  }
+  // Its own step: the sweep needs no logs, so a log range no node will answer (too many results) cannot stop it
+  // (adversary R45).
+  try {
+    await sweepCancels(state, cfg, deps);
+  } catch (err) {
+    alertEpisode(sql, deps.now(), alert, 'cancel_sweep_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'error');
   }
   await releaseStaleMarks(state, cfg, deps, alert);
   // Every tick, idle or not, so each market drops a refused account's orders within one tick of the refusal, whether or
@@ -598,7 +604,12 @@ async function sweepCancels(state: DurableObjectState, cfg: Config, deps: Market
   if (rows.length === 0) return;
   const chain = chainCtx(state, cfg, deps);
   await chain.verify();
-  const states = await readCancelStates(chain, rows);
+  const read = await readCancelStates(chain, rows, BigInt(getMeta(sql, 'market_id') ?? '0'));
+  // The admin's closeEarly lowers the close and no order crossing may ever show it (adversary R45): the stored close
+  // only ever moves earlier (a lagging node shows the old, later one), and the next tick removes every order as closed.
+  const stored = getMeta(sql, 'trading_close');
+  if (stored !== null && read.tradingClose < BigInt(stored)) setMeta(sql, 'trading_close', read.tradingClose.toString());
+  const states = read.orders;
   rows.forEach((r, i) => {
     if (states[i].cancelled) cancelOrder(sql, r.hash);
     else if (BigInt(r.nonce) < states[i].nonce) deleteBelowNonce(sql, r.maker, states[i].nonce);

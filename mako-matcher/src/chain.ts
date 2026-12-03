@@ -161,22 +161,31 @@ export async function readOrderStates(c: ChainCtx, hashes: Hex[], chunk: number)
   return out;
 }
 
-/// Each order's cancelled flag and its maker's current nonce, two reads per order in one multicall. Throws if any read
-/// fails: a caller must not act on a guessed state.
-export async function readCancelStates(c: ChainCtx, orders: { hash: Hex; maker: Hex }[]): Promise<{ cancelled: boolean; nonce: bigint }[]> {
-  const res = await multicall(
-    c,
-    orders.flatMap((o) => [
+/// Each order's cancelled flag and its maker's current nonce (two reads per order), and the market's trading close, in
+/// one multicall. Throws if any read fails: a caller must not act on a guessed state.
+export async function readCancelStates(
+  c: ChainCtx,
+  orders: { hash: Hex; maker: Hex }[],
+  marketId: bigint,
+): Promise<{ orders: { cancelled: boolean; nonce: bigint }[]; tradingClose: bigint }> {
+  const res = await multicall(c, [
+    ...orders.flatMap((o) => [
       { target: c.exchange, data: encodeCall('orders', [o.hash]) },
       { target: c.exchange, data: encodeCall('nonces', [o.maker]) },
     ]),
-  );
+    { target: c.exchange, data: encodeCall('marketOf', [marketId]) },
+  ]);
   if (res.some((r) => !r.success)) throw new ChainError('rpc_error', 'multicall');
+  const market = decodeMarketOf(res[2 * orders.length].returnData);
+  if (!market) throw new ChainError('bad_response', 'marketOf');
   try {
-    return orders.map((_, i) => ({
-      cancelled: Boolean((decodeResult('orders', res[2 * i].returnData) as readonly [bigint, boolean])[1]),
-      nonce: BigInt(decodeResult('nonces', res[2 * i + 1].returnData) as bigint),
-    }));
+    return {
+      orders: orders.map((_, i) => ({
+        cancelled: Boolean((decodeResult('orders', res[2 * i].returnData) as readonly [bigint, boolean])[1]),
+        nonce: BigInt(decodeResult('nonces', res[2 * i + 1].returnData) as bigint),
+      })),
+      tradingClose: market.tradingClose,
+    };
   } catch {
     throw new ChainError('bad_response', 'orders');
   }

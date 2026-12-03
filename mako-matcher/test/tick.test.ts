@@ -117,7 +117,8 @@ describe('cancels made on chain (plan 6.2)', () => {
     await h.place(a);
     h.w.block = 5050n;
     h.w.logCancelled(a.hash, a.order.maker, 5010n);
-    h.w.fail = (m) => (m === 'eth_getLogs' ? 'down' : null);
+    // state reads fail too, so only the log path can act (adversary R45: the cancel sweep now runs whatever the logs do)
+    h.w.fail = (m) => (m === 'eth_getLogs' || m === 'eth_call' ? 'down' : null);
     await h.tick();
     expect(await ids(h)).toEqual([a.hash]);
     expect(await cursor(h)).toBe('5000');
