@@ -48,6 +48,9 @@ export interface Meta {
   walletAlerted: Record<string, number>;
   /// Per watched wallet (label): since when every read showed it at or above its threshold; removed by a read below it.
   walletHighSince: Record<string, number>;
+  /// The newest block time (unix seconds) a balance read was judged at: a read from an older block (a load-balanced node
+  /// behind the last one) shows nothing new and is not judged (adversary pass 21).
+  balanceSeenS: number;
   /// Per Rounds slot start (unix seconds): when its missed-slot alert was DELIVERED.
   slotAlerted: Record<string, number>;
   /// When this watch first ran with slot judging (unix seconds): only slots whose booking deadline is at or after it are
@@ -86,6 +89,7 @@ export const INITIAL_META: Meta = {
   slotPending: [],
   slotLost: 0,
   walletHighSince: {},
+  balanceSeenS: 0,
   lastStatus: null,
   lastRunAt: null,
 };

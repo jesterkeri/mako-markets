@@ -29,7 +29,7 @@ resolver wallet (one Multicall3 request, together with the house state below). A
 its measured daily burn** (`src/thresholds.ts` cites each measurement) is said on Telegram when first seen and again
 no sooner than every 6 hours while it stays below; a top-up ends it once every read for 15 minutes shows it at or above
 the threshold, counted in the reads' own block time (one stale read from a lagging node, or a node stuck on one block,
-is not a top-up). It is Telegram only: a low wallet does not hold
+is not a top-up; a read from a block older than one already judged is not judged at all). It is Telegram only: a low wallet does not hold
 the Healthchecks check at `/fail`. If Telegram refuses the line, `/fail` is pinged with it in the body, also when the
 round read failed in the same run. A balance that could not be read neither alerts nor clears an alert, and with nothing else to say
 the run sends no ping, like any RPC failure.

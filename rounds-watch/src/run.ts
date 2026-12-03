@@ -143,6 +143,7 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     slotPending: [...(m.slotPending ?? [])],
     slotLost: m.slotLost ?? 0,
     walletHighSince: { ...(m.walletHighSince ?? {}) },
+    balanceSeenS: m.balanceSeenS ?? 0,
     lastStatus: m.lastStatus ?? null,
     lastRunAt: m.lastRunAt ?? null,
   };
@@ -328,7 +329,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   const extra = await readExtras(nowS, deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
   // when the house and cap were true, for the slot lines: the time of the block they were read at (adversary pass 20; a
   // lagging node's block is up to 15 minutes old), else the time of the read (pass 9)
-  const extraAtS = extra ? extra.atS : Math.floor(deps.net.now() / 1000);
+  const extraAtS = Math.min(extra ? extra.atS : Infinity, Math.floor(deps.net.now() / 1000)); // never ahead of the Worker clock (pass 21)
   const wallets = walletDue(cfg, meta, extra, nowMs);
   let extrasUnread = wallets.unread;
   const extraDue: { line: string; said: (atMs: number) => void }[] = wallets.due;
@@ -552,6 +553,10 @@ export function describeError(e: unknown): string {
 function walletDue(cfg: WatchConfig, meta: Meta, extra: ExtraRead | null, nowMs: number): { due: { line: string; said: (atMs: number) => void }[]; unread: boolean } {
   let unread = extra === null;
   const due: { line: string; said: (atMs: number) => void }[] = [];
+  // A read from a block older than one already judged neither alerts nor clears: it would date a top-up's hold before a
+  // low read it follows (adversary pass 21). It is a read, so it does not hold the ping back like an unread balance.
+  if (extra && extra.atS < meta.balanceSeenS) return { due, unread: false };
+  if (extra) meta.balanceSeenS = extra.atS;
   cfg.wallets.forEach((wl, i) => {
     const b = extra?.balances[i] ?? null;
     if (b === null) {
