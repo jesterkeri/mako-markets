@@ -26,6 +26,7 @@ import { aggregate, BLOCK_ABI, decodeAggregate, MULTICALL3 } from './multicall';
 import { rpcBatch, type RpcBatch } from './rpc';
 import { balanceLine, BALANCE_REPEAT_MS, HEAD_STALE_S, iso, TOPUP_HOLD_MS, readExtras, slotLine, slotsToJudge, SLOT_PENDING_MAX, STARTS_KEEP_S, type ExtraRead, type WalletCfg } from './extras';
 import type { AlertKind, Evidence, Meta, PendingNoPrice } from './state';
+import { DO_CALLS } from './constants';
 
 /// N21: a round unsettled this long after close is flagged.
 export const UNSETTLED_ALERT_S = 30 * 60;
@@ -168,11 +169,27 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
   meta.lastRunAt = deps.net.now();
   if (outcome.status === 'telegram-failed' || (outcome.refusedOnFail?.length ?? 0) > 0) meta.failOwedAt ??= deps.net.now();
   const owedAt = meta.failOwedAt;
+  // Durable Object calls so far (the acquire): commit and advance retries stay within DO_CALLS.
+  let doCalls = 1;
+  // Tried once more if it throws and a Durable Object call is left (adversary pass 22: an accepted /fail whose clearing
+  // threw left the owed failure saved, and the next healthy run pinged /fail saying none was accepted). Never throws out
+  // of the run.
+  const advance = async (from: number, next: number, owed: number | null) => {
+    for (let tries = 0; tries < 2 && doCalls < DO_CALLS; tries++) {
+      doCalls++;
+      try {
+        return void (await deps.state.advanceHcCursor(from, next, owed));
+      } catch (e) {
+        console.error(JSON.stringify({ watch: 'advance-threw', error: describeError(e) }));
+      }
+    }
+  };
   let committed = false;
   // A commit that THREW is tried once more (adversary pass 16: one transient failure repeated every delivered line next
   // run); a refused one (the lease is gone) is not. If the first was saved and only its answer lost, the second is
   // refused and the run ends as lease-lost with its state saved.
   for (let tries = 0; tries < 2; tries++) {
+    doCalls++;
     try {
       committed = (await deps.state.commit(acquired.token, meta, deps.net.now())).ok;
       break;
@@ -189,10 +206,10 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
   let rpcFailAccepted = false;
   const refused = outcome.refusedOnFail ?? [];
   if (outcome.status === 'rpc-error' && (refused.length > 0 || owedAt !== null)) {
-    const body = ['mako-rounds-watch', ...(refused.length > 0 ? ['ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...refused] : ['A CHAIN READ FAILED this run (rounds, balances or house state)', `TELEGRAM DELIVERY FAILED at ${iso(Math.floor(owedAt! / 1000))}; no /fail for it was accepted until now.`])];
+    const body = ['mako-rounds-watch', ...(refused.length > 0 ? ['ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...refused] : ['A CHAIN READ FAILED this run (rounds, balances or house state)', `TELEGRAM DELIVERY FAILED at ${iso(Math.floor(owedAt! / 1000))}; this watch has no record that Healthchecks accepted a /fail for it.`])];
     rpcFailAccepted = await deps.ping('fail', body.join('\n'));
   }
-  const owedLine = owedAt !== null && outcome.status !== 'telegram-failed' ? `\nTELEGRAM DELIVERY FAILED at ${iso(Math.floor(owedAt / 1000))}; no /fail for it was accepted until now.` : '';
+  const owedLine = owedAt !== null && outcome.status !== 'telegram-failed' ? `\nTELEGRAM DELIVERY FAILED at ${iso(Math.floor(owedAt / 1000))}; this watch has no record that Healthchecks accepted a /fail for it.` : '';
   if (!committed) {
     // The state is not saved (or saved with its answer lost), so this run's deliveries may repeat next run and the page
     // cursor does not move. A Telegram failure still reaches /fail (adversary pass 10): the next run may fail the same
@@ -202,11 +219,11 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
       accepted = await deps.ping('fail', failureBody(outcome) + owedLine);
     // An accepted /fail carried the owed failure: clear it, as the committed path does (adversary pass 18: a commit
     // saved with its answer lost kept it, and the next healthy run pinged /fail with a false body).
-    if (accepted && owedAt !== null) await deps.state.advanceHcCursor(meta.hcCursor, meta.hcCursor, owedAt);
+    if (accepted && owedAt !== null) await advance(meta.hcCursor, meta.hcCursor, owedAt);
     return { ...outcome, status: 'lease-lost' };
   }
   if (outcome.status === 'rpc-error') {
-    if (rpcFailAccepted && owedAt !== null) await deps.state.advanceHcCursor(meta.hcCursor, meta.hcCursor, owedAt);
+    if (rpcFailAccepted && owedAt !== null) await advance(meta.hcCursor, meta.hcCursor, owedAt);
     return outcome;
   }
   // A Telegram failure an earlier run's /fail did not get accepted is still owed (adversary pass 13): /fail until one is.
@@ -220,8 +237,8 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     const carriedPage = outcome.status === 'telegram-failed' && (outcome.hcPage?.length ?? 0) > 0;
     const move = accepted && carriedPage && outcome.hcFrom !== undefined && outcome.hcNext !== undefined && outcome.hcNext !== outcome.hcFrom;
     // One call for both: the cursor move and clearing the owed failure this accepted /fail carried.
-    if (move) await deps.state.advanceHcCursor(outcome.hcFrom!, outcome.hcNext!, owedAt);
-    else if (accepted && owedAt !== null) await deps.state.advanceHcCursor(meta.hcCursor, meta.hcCursor, owedAt);
+    if (move) await advance(outcome.hcFrom!, outcome.hcNext!, owedAt);
+    else if (accepted && owedAt !== null) await advance(meta.hcCursor, meta.hcCursor, owedAt);
   } else {
     await deps.ping('ok', 'mako-rounds-watch quiet');
   }
@@ -402,12 +419,13 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
   const lines = ready.map(({ round, kind }) => alertLine(round, kind, meta.evidence[String(round.id)], seenS));
   const extraLines = extraDue.map((e) => e.line);
 
-  // Telegram: as many whole lines as fit in one message, wallet and slot lines first; only those count as delivered on
-  // success.
+  // Telegram: as many whole lines as fit in one message, round lines first (adversary pass 22: a backlog of missed-slot
+  // lines after an outage must not hold back a live round alert), then wallet and slot lines; only those count as
+  // delivered on success.
   let status: WatchStatus = conditions.length ? 'alerting' : 'quiet';
   let text = 'Mako rounds watch';
   let included = 0;
-  for (const l of [...extraLines, ...lines]) {
+  for (const l of [...lines, ...extraLines]) {
     if (text.length + 2 + l.length > TELEGRAM_CHARS) break;
     text += '\n\n' + l;
     included++;
@@ -417,8 +435,8 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
     if (ok) {
       // stamped when Telegram confirmed, not when the run began: the 6-hour repeat counts from delivery (Codex R1 F6)
       const at = deps.net.now();
-      for (const e of extraDue.slice(0, included)) e.said(at);
-      for (const { round, kind } of ready.slice(0, Math.max(0, included - extraDue.length))) {
+      for (const e of extraDue.slice(0, Math.max(0, included - lines.length))) e.said(at);
+      for (const { round, kind } of ready.slice(0, Math.min(included, lines.length))) {
         if (kind === 'no-price') delete meta.noPrice[String(round.id)];
         else meta.alerted[String(round.id)] = { ...(meta.alerted[String(round.id)] ?? {}), unsettled: nowMs };
       }
