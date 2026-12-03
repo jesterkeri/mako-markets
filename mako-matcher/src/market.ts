@@ -2,7 +2,7 @@
 // serial; the book lives in its SQLite storage. It is reached only through env.MARKET.idFromName(<canonical id>).
 import { DurableObject } from 'cloudflare:workers';
 import type { Hex } from 'viem';
-import { alertEpisode, endEpisode, makeAlert, type Alert } from './alerts';
+import { alertEpisode, makeAlert, type Alert } from './alerts';
 import { allOrders, applyFill, feedOrders, cancelOrder, recordCancel, deleteBelowNonce, deleteByHash, deleteExpired, dropRefused, delMeta, getMeta, getOrder, markInFlight, marksOlderThan, migrate, releaseInFlight, setMeta, countOrders } from './book';
 import { applyOutcome, parseOutcome } from './outcome';
 import { blockNumber, checkChainId, ChainError, readLogs, readOrderStates, readCancelStates, readRefusedRoles, type ChainCtx } from './chain';
@@ -209,7 +209,6 @@ export async function handleRequest(state: DurableObjectState, env: Env, req: Re
         handedOff = r.handedOff;
         handoff = r.answer ?? null;
       }
-      endEpisode(sql, 'match_failed');
     } catch (err) {
       alertEpisode(sql, deps.now(), alert, 'match_failed', err instanceof Error ? err.name : 'error');
     }
@@ -367,7 +366,6 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
         return { handedOff: 0, resumeAt: null, finished: false };
       }
       checked = true;
-      endEpisode(sql, 'match_read_failed');
       // every party of every proposal from here on is a checked maker of `book`; search again without the refused
       if ([p.taker.maker, ...p.makers.map((m) => m.maker)].some((a) => blocked.has(lc(a)))) p = propose(taker, book, opts);
       if (!p) {
@@ -411,7 +409,6 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
       const a = await deps.settle(serialize(p, getMeta(sql, 'trading_close')));
       answer = a.accepted ? 'accepted' : 'refused';
       reason = a.reason;
-      endEpisode(sql, 'handoff_unconfirmed');
     } catch {
       // an episode, not a row per hand-off: each lost answer frees the next disjoint pair at once (adversary R41)
       alertEpisode(sql, deps.now(), alert, 'handoff_unconfirmed', 'the settler did not answer the hand-off; its orders stay marked until it is known');
@@ -502,7 +499,6 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   let cfg: Config;
   try {
     cfg = readConfig(env);
-    endEpisode(sql, 'not_configured');
   } catch {
     alertEpisode(sql, deps.now(), alert, 'not_configured', 'the alarm found no usable configuration');
     await state.storage.setAlarm(deps.now() + TICK_MS);
@@ -511,7 +507,6 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   try {
     await readCancels(state, cfg, deps);
     await sweepCancels(state, cfg, deps);
-    endEpisode(sql, 'log_read_failed');
   } catch (err) {
     alertEpisode(sql, deps.now(), alert, 'log_read_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'error');
   }
@@ -521,14 +516,12 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   // reads again and proposes nothing without it.
   try {
     await syncRefusals(sql, deps);
-    endEpisode(sql, 'refusal_list_unreadable');
   } catch {
     alertEpisode(sql, deps.now(), alert, 'refusal_list_unreadable', 'the settler refusal list could not be read; refused accounts are not dropped this tick');
   }
   if (countOrders(sql) > 0) {
     try {
       await spreadPass(state, cfg, deps, alert);
-      endEpisode(sql, 'match_failed');
     } catch (err) {
       alertEpisode(sql, deps.now(), alert, 'match_failed', err instanceof Error ? err.name : 'error');
     }

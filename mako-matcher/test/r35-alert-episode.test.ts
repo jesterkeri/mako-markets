@@ -18,7 +18,8 @@ const ticks = async (n: number) => {
 };
 
 describe('R35: outage alerts per episode', () => {
-  it('down, up, down again: two alerts; a new day of the same outage: one more', async () => {
+  // spec change (adversary R43): one alert per code per UTC day, so a node that comes and goes cannot flood the table
+  it('down, up, down again the same day: one alert; a new day of the same outage: one more', async () => {
     const ask = vec('directMakerSell');
     fund(h.w, ask.order, 500_000_000n);
     expect((await h.place(ask)).json).toMatchObject({ ok: true, booked: true });
@@ -31,11 +32,11 @@ describe('R35: outage alerts per episode', () => {
     await ticks(1);
     h.w.fail = () => 'down';
     await ticks(5);
-    expect(await count('log_read_failed')).toBe(2);
+    expect(await count('log_read_failed')).toBe(1);
 
     h.w.nowMs += 86_400_000;
     await ticks(5);
-    expect(await count('log_read_failed')).toBe(3);
+    expect(await count('log_read_failed')).toBe(2);
   });
 
   it('intakes during a node outage leave one chain_read_failed alert', async () => {

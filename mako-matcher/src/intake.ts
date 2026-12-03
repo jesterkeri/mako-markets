@@ -9,7 +9,7 @@ import { MARKET_STATUS_OPEN } from './abi';
 import { allOrders, buyCost, getMeta, insertOrder, reservations, setMeta, type BookOrder, getOrder } from './book';
 import { blockNumber, ChainError, getCode, getStorageAt, isValidOrderSignature, readIntake, type ChainCtx } from './chain';
 import { LOT, MAX_BOOK_ORDERS, MAX_EXPIRY_AHEAD_S, MAX_OPEN_ORDERS, MAX_PRICE, MAX_SIG_LEN, MIN_PRICE, MIN_RESTING_SIZE, type Config } from './config';
-import { alertEpisode, endEpisode, type Alert } from './alerts';
+import { alertEpisode, type Alert } from './alerts';
 import { orderHash, parseOrderBody, recoverStrict, isSafeFormSignature } from './order';
 import { classifyCode, FALLBACK_HANDLER_SLOT, isSupportedSafe } from './wallets';
 
@@ -64,7 +64,6 @@ export async function intakeOrder(d: IntakeDeps, rawBody: unknown): Promise<Inta
 
     // Step 3: one multicall: market, nonce, the order's own state, the maker's cash or shares.
     const chain = await readIntake(d.chain, order, hash);
-    endEpisode(d.sql, 'chain_read_failed');
     if (chain.market.status !== MARKET_STATUS_OPEN) return refuse('market_not_open');
     if (BigInt(nowS) >= chain.market.tradingClose) return refuse('market_closed');
     if (order.option >= chain.market.nOptions) return refuse('bad_option');

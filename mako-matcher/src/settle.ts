@@ -21,6 +21,7 @@ import {
   priorityFee,
   readFunderCap,
   readIsOperator,
+  readMakerNonce,
   readPaused,
   traceCall,
   traceTransaction,
@@ -683,9 +684,19 @@ export class Settler {
         if (n === 3) this.d.alert('insufficient_gas_streak', `${n} simulations in a row ended in InsufficientGas`);
         return this.finish(p, dropped.length ? { dropped } : {});
       }
-      case 'NonceMismatch':
+      case 'NonceMismatch': {
+        // A simulation answered by a node behind the latest block can show the maker's older nonce (adversary R43). Plan
+        // 6.2 drops for a nonce bump, so the order is dropped only once a read at the latest block shows the maker's nonce
+        // above the order's (nonces only grow, so a lagging read can only keep it); otherwise, or unreadable, the parties
+        // go back and the match is tried again. A mined revert stands as it is.
+        const rec = hash ? this.owner(p, hash) : undefined;
+        if (!ctx.sent && rec) {
+          const now = await readMakerNonce(this.d.chain, rec.order.maker).catch(() => null);
+          if (now === null || now <= BigInt(rec.order.nonce)) return done();
+        }
         drop(hash, 'nonce');
         return done();
+      }
       case 'OrderCancelled':
         drop(hash, 'cancelled');
         return done();

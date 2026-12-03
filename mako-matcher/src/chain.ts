@@ -386,6 +386,10 @@ export async function readPaused(c: ChainCtx): Promise<boolean> {
   return (await exchangeRead(c, 'paused')) === true;
 }
 
+export async function readMakerNonce(c: ChainCtx, maker: Hex): Promise<bigint> {
+  return BigInt((await exchangeRead(c, 'nonces', [maker])) as bigint);
+}
+
 export async function readIsOperator(c: ChainCtx, who: Hex): Promise<boolean> {
   return (await exchangeRead(c, 'isOperator', [who])) === true;
 }
