@@ -532,10 +532,26 @@ export class Settler {
     }
     if ((await getNonce(d.chain, row.sender, 'latest')) > BigInt(row.nonce)) return this.strand(row, p, 'its nonce passed it with no receipt (replaced)');
     if ((await getTxInput(d.chain, row.hash)) === null) {
-      // Logged but not known to the node: the same signed bytes go out again (same hash, same nonce).
+      // Logged but not known to the node: the same signed bytes go out again (same hash, same nonce), unless they would
+      // now revert for a reason the settler can see: a deadline within EXPIRY_MARGIN_S by its own clock, the exchange
+      // paused, or its key no longer an operator (adversary R38: the first broadcast failed and the node came back
+      // later). Then a zero-value transfer to itself takes that nonce instead, so the call can never mine; the nonce
+      // passing with no receipt for the logged hash strands it on a later tick and its orders go back.
+      const lateS = BigInt(Math.floor(d.now() / 1000) + EXPIRY_MARGIN_S);
+      const doomed =
+        (p.tradingClose !== undefined && lateS >= BigInt(p.tradingClose)) ||
+        allRecs(p).some((x) => BigInt(x.order.expiration) <= lateS) ||
+        (await readPaused(d.chain)) ||
+        !(await readIsOperator(d.chain, row.sender));
       try {
+        let raw = row.raw;
+        if (doomed) {
+          const fee = BigInt(row.max_fee);
+          raw = await d.signRaw({ chainId: d.chain.chainId, nonce: row.nonce, gas: 21_000n, maxFeePerGas: fee, maxPriorityFeePerGas: fee, to: row.sender, data: '0x' });
+          this.alertOnce('rebroadcast_replaced', `the logged call ${row.hash} would now revert; a zero-value transfer takes its nonce and its orders go back`);
+        }
         this.spent++;
-        await d.broadcast(row.raw);
+        await d.broadcast(raw);
       } catch {
         this.alertOnce('broadcast_unconfirmed', 'the logged transaction could not be re-broadcast; trying again next tick');
       }
