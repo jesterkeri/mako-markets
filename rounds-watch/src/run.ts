@@ -24,14 +24,14 @@ import { REFUND_REASON, STATUS, WATCH_ABI } from './abi';
 import { send, type HttpResult, type Net } from './net';
 import { aggregate, BLOCK_ABI, decodeAggregate, MULTICALL3 } from './multicall';
 import { rpcBatch, type RpcBatch } from './rpc';
-import { balanceLine, BALANCE_REPEAT_MS, iso, TOPUP_HOLD_MS, readExtras, slotLine, slotsToJudge, SLOT_PENDING_MAX, STARTS_KEEP_S, type ExtraRead, type WalletCfg } from './extras';
+import { balanceLine, BALANCE_REPEAT_MS, HEAD_STALE_S, iso, TOPUP_HOLD_MS, readExtras, slotLine, slotsToJudge, SLOT_PENDING_MAX, STARTS_KEEP_S, type ExtraRead, type WalletCfg } from './extras';
 import type { AlertKind, Evidence, Meta, PendingNoPrice } from './state';
 
 /// N21: a round unsettled this long after close is flagged.
 export const UNSETTLED_ALERT_S = 30 * 60;
-/// A head block older than this by the Worker's clock is a node stuck in the past, not a view of the chain now: the run
-/// is an RPC failure (no ping, so Healthchecks' missing pings say it), never a quiet `ok` (adversary pass 14).
-export const HEAD_STALE_S = 15 * 60;
+/// A head block older than HEAD_STALE_S by the Worker's clock is a node stuck in the past: the run is an RPC failure (no
+/// ping, so Healthchecks' missing pings say it), never a quiet `ok` (adversary pass 14).
+export { HEAD_STALE_S };
 /// New round ids read per run by the history scan. Rounds are created far more slowly than 40 per 5 minutes.
 export const MAX_SCAN = 40;
 /// Active round ids read per run. The contract caps non-terminal rounds at MAX_ACTIVE_ROUNDS (10), so all are
@@ -311,7 +311,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
 
   // Wallet balances and the house state: ONE more request. A failed read is carried as null and never read as zero or
   // as "fine": it neither alerts nor clears (below), and the run is not reported ok.
-  const extra = await readExtras(deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
+  const extra = await readExtras(nowS, deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
   // when the house and cap were read, for the slot lines (adversary pass 9: the run's start is earlier by every read)
   const extraAtS = Math.floor(deps.net.now() / 1000);
   const wallets = walletDue(cfg, meta, extra, nowMs);
@@ -559,7 +559,7 @@ function walletDue(cfg: WatchConfig, meta: Meta, extra: ExtraRead | null, nowMs:
 /// round reads fail is the 2026-11-17 outage (adversary on 43ffe84). The run stays rpc-error (no ping, unless Telegram
 /// refused the lines, then /fail carries them), so missing pings still page through Healthchecks; slots are not judged.
 async function walletsOnFail(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: number, failed: WatchOutcome): Promise<WatchOutcome> {
-  const extra = await readExtras(deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
+  const extra = await readExtras(nowS, deps.net, cfg.rpcUrl, cfg.roundsAddress, cfg.wallets, cfg.houses);
   const { due } = walletDue(cfg, meta, extra, nowS * 1000);
   if (due.length === 0) return failed;
   if (await deps.telegram(['Mako rounds watch', ...due.map((e) => e.line)].join('\n\n'))) {

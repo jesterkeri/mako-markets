@@ -12,7 +12,7 @@
 
 import { decodeFunctionResult, encodeFunctionData, parseAbi, type Hex } from 'viem';
 import { houseOf, MIN_LEAD_S } from '../../rounds-scheduler/src/plan';
-import { aggregate, decodeAggregate, MULTICALL3 } from './multicall';
+import { aggregate, BLOCK_ABI, decodeAggregate, MULTICALL3 } from './multicall';
 import { rpcBatch, type RpcCall } from './rpc';
 import type { Net } from './net';
 
@@ -57,9 +57,16 @@ export interface ExtraRead {
   maxActive: bigint | null;
 }
 
-/// The ONE Multicall3 request that reads every wallet balance and the house state. Null when the request failed as a
-/// whole; any single read that failed is null in its place, never zero.
+/// A block older than this by the Worker's clock is a node stuck in the past, not a view of the chain now (adversary
+/// passes 14 and 15).
+export const HEAD_STALE_S = 15 * 60;
+
+/// The ONE Multicall3 request that reads every wallet balance and the house state, with the time of the block it read.
+/// Null when the request failed as a whole, or when that block is more than HEAD_STALE_S behind `nowS` (a different or
+/// stuck node answered it: its balances could end a low-wallet alert early, adversary pass 15); any single read that
+/// failed is null in its place, never zero.
 export async function readExtras(
+  nowS: number,
   net: Net,
   rpcUrl: string,
   roundsAddress: Hex,
@@ -71,6 +78,7 @@ export async function readExtras(
     ...houses.map((h) => ({ target: roundsAddress, data: encodeFunctionData({ abi: EXTRA_ABI, functionName: 'creatorActiveRound', args: [h] }) })),
     { target: roundsAddress, data: encodeFunctionData({ abi: EXTRA_ABI, functionName: 'activeRoundCount' }) },
     { target: roundsAddress, data: encodeFunctionData({ abi: EXTRA_ABI, functionName: 'MAX_ACTIVE_ROUNDS' }) },
+    { target: MULTICALL3, data: encodeFunctionData({ abi: BLOCK_ABI, functionName: 'getCurrentBlockTimestamp' }) },
   ];
   const call: RpcCall = aggregate(reads);
   const res = await rpcBatch(net, rpcUrl, [call]);
@@ -86,6 +94,14 @@ export async function readExtras(
     }
   };
   const n = wallets.length;
+  if (!out[n + 4].success) return null;
+  let atS: number;
+  try {
+    atS = Number(decodeFunctionResult({ abi: BLOCK_ABI, functionName: 'getCurrentBlockTimestamp', data: out[n + 4].returnData }) as bigint);
+  } catch {
+    return null;
+  }
+  if (nowS - atS > HEAD_STALE_S) return null;
   return {
     balances: wallets.map((_, i) => word(i, 'getEthBalance')),
     houseActive: [word(n, 'creatorActiveRound'), word(n + 1, 'creatorActiveRound')],
