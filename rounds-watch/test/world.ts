@@ -154,7 +154,9 @@ export function deps(w: World): WatchDeps {
         w.meta = structuredClone(m);
         return { ok: true };
       },
-      advanceHcCursor: async (from, next) => {
+      advanceHcCursor: async (from, next, owedAt = null) => {
+        // as the Durable Object: the owed failure clears whether or not the cursor moves
+        if (owedAt !== null && w.meta.failOwedAt === owedAt) w.meta.failOwedAt = null;
         if (w.meta.hcCursor !== from) return { ok: false };
         w.meta.hcCursor = next;
         return { ok: true };

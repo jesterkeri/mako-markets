@@ -64,7 +64,7 @@ export interface WatchDeps {
     acquire(now: number): Promise<{ ok: true; token: number; meta: Meta } | { ok: false }>;
     commit(token: number, meta: Meta, now: number): Promise<{ ok: boolean }>;
     /// Moves the Healthchecks page cursor from `from` to `next`, only if it is still at `from`.
-    advanceHcCursor(from: number, next: number): Promise<{ ok: boolean }>;
+    advanceHcCursor(from: number, next: number, owedAt?: number | null): Promise<{ ok: boolean }>;
   };
   hmac: HmacHex;
   /// Sends one Telegram message; true only if Telegram confirmed it.
@@ -135,6 +135,7 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     slotAlerted: { ...(m.slotAlerted ?? {}) },
     slotSince: m.slotSince ?? null,
     slotJudgedTo: m.slotJudgedTo ?? null,
+    failOwedAt: m.failOwedAt ?? null,
     starts: [...(m.starts ?? [])],
     slotPending: [...(m.slotPending ?? [])],
     slotLost: m.slotLost ?? 0,
@@ -161,6 +162,8 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
 
   meta.lastStatus = outcome.status;
   meta.lastRunAt = deps.net.now();
+  if (outcome.status === 'telegram-failed' || (outcome.refusedOnFail?.length ?? 0) > 0) meta.failOwedAt ??= deps.net.now();
+  const owedAt = meta.failOwedAt;
   let committed = false;
   try {
     committed = (await deps.state.commit(acquired.token, meta, deps.net.now())).ok;
@@ -172,8 +175,9 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
   // worth an email.
   // The one exception: low-wallet lines Telegram refused during a failed round read (owner 2026-11-28: a failed
   // Telegram send still reaches /fail), whether or not the state was saved.
+  let rpcFailAccepted = false;
   if (outcome.status === 'rpc-error' && (outcome.refusedOnFail?.length ?? 0) > 0) {
-    await deps.ping('fail', ['mako-rounds-watch', 'ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...outcome.refusedOnFail!].join('\n'));
+    rpcFailAccepted = await deps.ping('fail', ['mako-rounds-watch', 'ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...outcome.refusedOnFail!].join('\n'));
   }
   if (!committed) {
     // The state is not saved, so this run's deliveries repeat next run and the page cursor does not move. A Telegram
@@ -182,24 +186,24 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     if (outcome.status === 'telegram-failed' || (outcome.status !== 'rpc-error' && outcome.conditions.length > 0)) await deps.ping('fail', failureBody(outcome));
     return { ...outcome, status: 'lease-lost' };
   }
-  if (outcome.status === 'rpc-error') return outcome;
-  if (outcome.status === 'telegram-failed' || outcome.conditions.length > 0) {
-    const accepted = await deps.ping('fail', failureBody(outcome));
+  if (outcome.status === 'rpc-error') {
+    if (rpcFailAccepted && owedAt !== null) await deps.state.advanceHcCursor(meta.hcCursor, meta.hcCursor, owedAt);
+    return outcome;
+  }
+  // A Telegram failure an earlier run's /fail did not get accepted is still owed (adversary pass 13): /fail until one is.
+  if (outcome.status === 'telegram-failed' || outcome.conditions.length > 0 || owedAt !== null) {
+    const owedLine = owedAt !== null && outcome.status !== 'telegram-failed' ? `\nTELEGRAM DELIVERY FAILED at ${iso(Math.floor(owedAt / 1000))}; no /fail for it was accepted until now.` : '';
+    const accepted = await deps.ping('fail', failureBody(outcome) + owedLine);
     // The page cursor is a delivery cursor: it moves past a page only once Healthchecks has that page. The
     // move is a separate compare-and-set after the commit, so a second run that already moved it, or a
     // failure here, can only repeat a page, never skip one.
     // Only a ping that CARRIED the page can move past it: with Telegram working the body is the summary
     // alone, and moving then would skip lines no channel delivered (adversary on 5ac8a70).
     const carriedPage = outcome.status === 'telegram-failed' && (outcome.hcPage?.length ?? 0) > 0;
-    if (
-      accepted &&
-      carriedPage &&
-      outcome.hcFrom !== undefined &&
-      outcome.hcNext !== undefined &&
-      outcome.hcNext !== outcome.hcFrom
-    ) {
-      await deps.state.advanceHcCursor(outcome.hcFrom, outcome.hcNext);
-    }
+    const move = accepted && carriedPage && outcome.hcFrom !== undefined && outcome.hcNext !== undefined && outcome.hcNext !== outcome.hcFrom;
+    // One call for both: the cursor move and clearing the owed failure this accepted /fail carried.
+    if (move) await deps.state.advanceHcCursor(outcome.hcFrom!, outcome.hcNext!, owedAt);
+    else if (accepted && owedAt !== null) await deps.state.advanceHcCursor(meta.hcCursor, meta.hcCursor, owedAt);
   } else {
     await deps.ping('ok', 'mako-rounds-watch quiet');
   }
@@ -340,7 +344,7 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
     }
     for (const s of next) {
       extraDue.push({
-        line: slotLine(s, cfg.intervalS, cfg.houses, extra, extraAtS, (id) => rounds.find((r) => r.id === id)?.startTime),
+        line: slotLine(s, cfg.intervalS, cfg.houses, extra, extraAtS, (id) => rounds.find((r) => r.id === id && r.startTime > 0)?.startTime),
         said: (atMs) => {
           meta.slotAlerted[String(s)] = atMs;
           meta.slotPending = meta.slotPending.filter((x) => x !== s);

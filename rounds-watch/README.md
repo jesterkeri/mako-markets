@@ -52,7 +52,8 @@ of it, and from the V4 watchdog, which by design holds no credentials and signs 
 retried every run until then. Healthchecks is the independent path: `/fail` while any round is in an alert
 condition or Telegram failed (the body carries the alert), `ok` otherwise; a watch that stops running is
 caught by missing pings. An RPC outage sends no ping, so a lasting one shows up as missing pings. A Telegram failure in a
-run whose state could not be saved still pings `/fail`.
+run whose state could not be saved still pings `/fail`. A Telegram failure whose `/fail` Healthchecks did not accept is
+remembered, and every later run pings `/fail` with its time until Healthchecks accepts one.
 
 ## Setup
 

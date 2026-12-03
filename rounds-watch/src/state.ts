@@ -55,6 +55,9 @@ export interface Meta {
   slotSince: number | null;
   /// The last slot judged (said missing, put in slotPending, or found booked); the next run judges only later slots.
   slotJudgedTo: number | null;
+  /// When a Telegram failure happened that no ACCEPTED Healthchecks /fail has carried yet (adversary pass 13: the ping
+  /// runs after the commit and can fail too). Set before the commit, cleared only after Healthchecks accepts a /fail.
+  failOwedAt: number | null;
   /// Start times of rounds already read, the last 2 days and back to slotJudgedTo: a finished round still covers its slot.
   starts: number[];
   /// Slots found with no round whose alert Telegram has not confirmed yet: said every run until it is, however old
@@ -78,6 +81,7 @@ export const INITIAL_META: Meta = {
   slotAlerted: {},
   slotSince: null,
   slotJudgedTo: null,
+  failOwedAt: null,
   starts: [],
   slotPending: [],
   slotLost: 0,
@@ -118,14 +122,16 @@ export class WatchState extends DurableObject<Record<string, never>> {
 
   /// Moves the Healthchecks page cursor, after a page was accepted, only if it still points where that page
   /// began: a concurrent or later run that already moved it wins, and the worst case is a repeated page.
-  advanceHcCursor(from: number, next: number): { ok: boolean } {
+  /// Also clears the owed /fail when `owedAt` is the failure still owed (an accepted /fail carried it); a newer one stays.
+  advanceHcCursor(from: number, next: number, owedAt: number | null = null): { ok: boolean } {
     return this.ctx.storage.transactionSync(() => {
       const sql = this.ctx.storage.sql;
       const meta = JSON.parse(sql.exec<{ json: string }>(`SELECT json FROM meta WHERE id = 1`).one().json) as Meta;
-      if ((meta.hcCursor ?? 0) !== from) return { ok: false };
-      meta.hcCursor = next;
+      const moved = (meta.hcCursor ?? 0) === from;
+      if (moved) meta.hcCursor = next;
+      if (owedAt !== null && meta.failOwedAt === owedAt) meta.failOwedAt = null;
       sql.exec(`UPDATE meta SET json = ? WHERE id = 1`, JSON.stringify(meta));
-      return { ok: true };
+      return { ok: moved };
     });
   }
 

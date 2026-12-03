@@ -99,7 +99,7 @@ const worker = {
       state: {
         acquire: (now) => stub.acquire(now),
         commit: (t, m, now) => stub.commit(t, m, now),
-        advanceHcCursor: (from, next) => stub.advanceHcCursor(from, next),
+        advanceHcCursor: (from, next, owedAt) => stub.advanceHcCursor(from, next, owedAt ?? null),
       },
       hmac: hmacSha256Hex,
       // Confirmed only on HTTP 200 with Telegram's `ok: true`. The URL carries the token, so failures are
