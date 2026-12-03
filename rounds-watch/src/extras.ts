@@ -55,6 +55,8 @@ export interface ExtraRead {
   houseActive: [bigint | null, bigint | null];
   activeCount: bigint | null;
   maxActive: bigint | null;
+  /// The time of the block this read answered from.
+  atS: number;
 }
 
 /// A block older than this by the Worker's clock is a node stuck in the past, not a view of the chain now (adversary
@@ -107,6 +109,7 @@ export async function readExtras(
     houseActive: [word(n, 'creatorActiveRound'), word(n + 1, 'creatorActiveRound')],
     activeCount: word(n + 2, 'activeRoundCount'),
     maxActive: word(n + 3, 'MAX_ACTIVE_ROUNDS'),
+    atS,
   };
 }
 

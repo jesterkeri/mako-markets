@@ -191,11 +191,17 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
     const body = ['mako-rounds-watch', ...(refused.length > 0 ? ['ROUND READ FAILED and TELEGRAM DELIVERY FAILED for:', ...refused] : ['A CHAIN READ FAILED this run (rounds, balances or house state)', `TELEGRAM DELIVERY FAILED at ${iso(Math.floor(owedAt! / 1000))}; no /fail for it was accepted until now.`])];
     rpcFailAccepted = await deps.ping('fail', body.join('\n'));
   }
+  const owedLine = owedAt !== null && outcome.status !== 'telegram-failed' ? `\nTELEGRAM DELIVERY FAILED at ${iso(Math.floor(owedAt / 1000))}; no /fail for it was accepted until now.` : '';
   if (!committed) {
-    // The state is not saved, so this run's deliveries repeat next run and the page cursor does not move. A Telegram
-    // failure still reaches /fail (adversary pass 10): the next run may fail the same way, and nothing else would say it.
-    // So does a round in an alert condition (adversary pass 11): /fail whenever Telegram failed or a round is in alert.
-    if (outcome.status === 'telegram-failed' || (outcome.status !== 'rpc-error' && outcome.conditions.length > 0)) await deps.ping('fail', failureBody(outcome));
+    // The state is not saved (or saved with its answer lost), so this run's deliveries may repeat next run and the page
+    // cursor does not move. A Telegram failure still reaches /fail (adversary pass 10): the next run may fail the same
+    // way, and nothing else would say it. So does a round in an alert condition (adversary pass 11), and an owed failure.
+    let accepted = rpcFailAccepted;
+    if (outcome.status === 'telegram-failed' || (outcome.status !== 'rpc-error' && (outcome.conditions.length > 0 || owedAt !== null)))
+      accepted = await deps.ping('fail', failureBody(outcome) + owedLine);
+    // An accepted /fail carried the owed failure: clear it, as the committed path does (adversary pass 18: a commit
+    // saved with its answer lost kept it, and the next healthy run pinged /fail with a false body).
+    if (accepted && owedAt !== null) await deps.state.advanceHcCursor(meta.hcCursor, meta.hcCursor, owedAt);
     return { ...outcome, status: 'lease-lost' };
   }
   if (outcome.status === 'rpc-error') {
@@ -204,7 +210,6 @@ export async function runWatch(cfg: WatchConfig, deps: WatchDeps): Promise<Watch
   }
   // A Telegram failure an earlier run's /fail did not get accepted is still owed (adversary pass 13): /fail until one is.
   if (outcome.status === 'telegram-failed' || outcome.conditions.length > 0 || owedAt !== null) {
-    const owedLine = owedAt !== null && outcome.status !== 'telegram-failed' ? `\nTELEGRAM DELIVERY FAILED at ${iso(Math.floor(owedAt / 1000))}; no /fail for it was accepted until now.` : '';
     const accepted = await deps.ping('fail', failureBody(outcome) + owedLine);
     // The page cursor is a delivery cursor: it moves past a page only once Healthchecks has that page. The
     // move is a separate compare-and-set after the commit, so a second run that already moved it, or a
@@ -555,9 +560,11 @@ function walletDue(cfg: WatchConfig, meta: Meta, extra: ExtraRead | null, nowMs:
     if (b >= wl.thresholdWei) {
       // Not said while at or above it, and topped up only once it has read so for TOPUP_HOLD_MS in a row: one high read
       // from a lagging node must not end the alert, or the next low read is said at once (adversary pass 9; owner
-      // 2026-12-02: a top-up must hold 15 minutes).
-      const since = (meta.walletHighSince[wl.label] ??= nowMs);
-      if (nowMs - since >= TOPUP_HOLD_MS) delete meta.walletAlerted[wl.label];
+      // 2026-12-02: a top-up must hold 15 minutes). Timed by the read's own block time, not the Worker clock: a node stuck
+      // on one block must not run the hold out (adversary pass 18).
+      const blockMs = extra!.atS * 1000;
+      const since = (meta.walletHighSince[wl.label] ??= blockMs);
+      if (blockMs - since >= TOPUP_HOLD_MS) delete meta.walletAlerted[wl.label];
       return;
     }
     delete meta.walletHighSince[wl.label];
