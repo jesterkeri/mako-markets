@@ -89,7 +89,8 @@ describe('Codex MATCHER R4 F1: a queue of refused wallets cannot hide a clean cr
     await h.tick();
     const multicalls = h.w.exchangeCalls('aggregate3') - before;
     console.log(`full book: ${multicalls} multicalls + ${listReads} list read`);
-    expect(multicalls).toBeLessThanOrEqual(Math.ceil(MAX_BOOK_ORDERS / ROLE_CHUNK));
+    // + 1: the cancel sweep's one multicall a tick (adversary R41 fix)
+    expect(multicalls).toBeLessThanOrEqual(Math.ceil(MAX_BOOK_ORDERS / ROLE_CHUNK) + 1);
     expect(listReads, 'one for the tick, one for the pass').toBe(2);
     expect(h.settled).toHaveLength(1);
   });

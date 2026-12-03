@@ -99,11 +99,16 @@ export class World {
     this.storage.set(`${a}:${FALLBACK_HANDLER_SLOT}`, `0x${'0'.repeat(24)}${SAFE_4337_MODULE.slice(2)}`);
     this.safeOwner.set(a, owner.toLowerCase() as Hex);
   }
+  /// The contract sets the order's cancelled flag and emits the event in the same call (adversary R41: the fake now
+  /// models both, so a reader that checks state sees what a log reader sees).
   logCancelled(orderHash: Hex, maker: Hex, block: bigint) {
+    const h = orderHash.toLowerCase() as Hex;
+    this.orders.set(h, { filled: this.orders.get(h)?.filled ?? 0n, cancelled: true });
     const topics = encodeEventTopics({ abi: EXCHANGE_ABI, eventName: 'Cancelled', args: { orderHash, maker } }) as Hex[];
     this.logs.push({ block, topics, data: '0x' });
   }
   logNonce(account: Hex, nonce: bigint, block: bigint) {
+    this.nonces.set(account.toLowerCase() as Hex, nonce);
     const topics = encodeEventTopics({ abi: EXCHANGE_ABI, eventName: 'NonceIncremented', args: { account } }) as Hex[];
     this.logs.push({ block, topics, data: encodeAbiParameters([{ type: 'uint256' }], [nonce]) });
   }

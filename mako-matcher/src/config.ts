@@ -32,7 +32,7 @@ export const TICK_WORK = 40_000_000;
 /// Codex MATCHER R4 F1: the first proposal of a matching pass checks every maker on the book at once, the refused
 /// roles in multicalls of this many wallets and the settler's refusal list for the day in one read. With
 /// MAX_BOOK_ORDERS that is at most 4 + 1 reads per pass; with the alarm's other reads (chain id 1, block number 1, up
-/// to MAX_LOG_CHUNKS_PER_TICK log chunks, the settler's held list 1, the hand-off 1) or intake's (at most 9), an
+/// to MAX_LOG_CHUNKS_PER_TICK log chunks, the cancel sweep 1, the settler's held list 1, the hand-off 1) or intake's (at most 9), an
 /// invocation stays well under wrangler.toml's `subrequests = 50`.
 export const ROLE_CHUNK = 250;
 /// An idle book (a whole pass found nothing and nothing changed) is still searched again at least this often, for

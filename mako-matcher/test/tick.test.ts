@@ -80,7 +80,10 @@ describe('cancels made on chain (plan 6.2)', () => {
     await h.place(a);
     h.w.logCancelled(a.hash, a.order.maker, 4_990n); // before the cursor (5000): already in the state read at intake
     h.w.block = 5000n + BigInt(LOG_CHUNK_BLOCKS) * 2n + 50n;
+    // the state reads fail this tick, so only the log reader can act (adversary R41 fix: a cancel sweep reads state too)
+    h.w.hooks = async (method) => (method === 'eth_call' ? { error: { code: -32005, message: 'rate limited' } } : null);
     await h.tick();
+    h.w.hooks = null;
     expect(await ids(h)).toEqual([a.hash]);
     expect(await cursor(h)).toBe(h.w.block.toString());
     const logCalls = h.w.calls.filter((c) => c.method === 'eth_getLogs').length;

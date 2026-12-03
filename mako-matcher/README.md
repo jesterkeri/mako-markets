@@ -32,7 +32,9 @@ address and the operator key unset (as committed) the settler sends nothing.
   price; orders in an accepted proposal are marked in flight (in SQLite) until the settler reports.
 - **Cancels and expiry**: `DELETE /market/:id/orders/:hash` with the shared secret in `x-matcher-secret`; on every
   alarm tick `Cancelled` and `NonceIncremented` logs are read (100-block chunks, at most 5 per tick) and the affected
-  orders dropped; expired orders are dropped, and every order once the market's trading close has passed. A hash
+  orders dropped; because a load-balanced node can answer the log read without the newest blocks, every tick also
+  reads the cancelled flag and maker nonce of 125 booked orders (one multicall), rotating through the book, and drops
+  what the logs missed (a full book within 8 ticks); expired orders are dropped, and every order once the market's trading close has passed. A hash
   cancelled off chain is refused at intake (`order_cancelled`) until the order would expire (10 minutes for a hash
   that was not on the book), so a re-sent copy is never booked again.
 - **Book feed**: `GET /book/:id`, aggregated price levels only, from a Cache API copy at most 2 seconds old.

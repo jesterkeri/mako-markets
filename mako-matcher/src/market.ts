@@ -5,7 +5,7 @@ import type { Hex } from 'viem';
 import { alertEpisode, endEpisode, makeAlert, type Alert } from './alerts';
 import { allOrders, applyFill, feedOrders, cancelOrder, recordCancel, deleteBelowNonce, deleteByHash, deleteExpired, dropRefused, delMeta, getMeta, getOrder, markInFlight, marksOlderThan, migrate, releaseInFlight, setMeta, countOrders } from './book';
 import { applyOutcome, parseOutcome } from './outcome';
-import { blockNumber, checkChainId, ChainError, readLogs, readOrderStates, readRefusedRoles, type ChainCtx } from './chain';
+import { blockNumber, checkChainId, ChainError, readLogs, readOrderStates, readCancelStates, readRefusedRoles, type ChainCtx } from './chain';
 import { readBody } from './body';
 import { EXPIRY_MARGIN_S, STALE_MARK_MS, REFUSED_DROP_KEEP_MS, LOG_CHUNK_BLOCKS, MAX_LOG_CHUNKS_PER_TICK, ConfigError, readConfig, REQUEST_BUDGET_MS, ROLE_CHUNK, TICK_MS, TICK_WORK, IDLE_RECHECK_MS, type Config } from './config';
 import type { Env } from './env';
@@ -411,8 +411,10 @@ export async function matchPass(state: DurableObjectState, cfg: Config, deps: Ma
       const a = await deps.settle(serialize(p, getMeta(sql, 'trading_close')));
       answer = a.accepted ? 'accepted' : 'refused';
       reason = a.reason;
+      endEpisode(sql, 'handoff_unconfirmed');
     } catch {
-      alert('handoff_unconfirmed', 'the settler did not answer the hand-off; its orders stay marked until it is known');
+      // an episode, not a row per hand-off: each lost answer frees the next disjoint pair at once (adversary R41)
+      alertEpisode(sql, deps.now(), alert, 'handoff_unconfirmed', 'the settler did not answer the hand-off; its orders stay marked until it is known');
     }
     // Refused: every party back on the book, waiting (releaseInFlight); otherwise they are in flight.
     if (answer === 'refused') {
@@ -508,6 +510,7 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   }
   try {
     await readCancels(state, cfg, deps);
+    await sweepCancels(state, cfg, deps);
     endEpisode(sql, 'log_read_failed');
   } catch (err) {
     alertEpisode(sql, deps.now(), alert, 'log_read_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'error');
@@ -584,6 +587,30 @@ async function releaseStaleMarks(state: DurableObjectState, cfg: Config, deps: M
   }
   releaseInFlight(sql, free, deps.now());
   alert('stale_mark_released', `${free.length} order(s) marked for a hand-off the settler does not hold; fills read from the chain`);
+}
+
+/// Logs alone can miss a cancel: a load-balanced provider can answer the block number from a node ahead of the one that
+/// answers the log read, which returns an empty list for blocks it has not indexed, and the cursor moves past them
+/// (adversary R41). So every tick also reads SWEEP_ORDERS booked orders' cancelled flag and their makers' nonces,
+/// rotating through the book from a stored seq, and applies what it finds as the log handlers would: any cancel the
+/// logs missed is applied within ceil(MAX_BOOK_ORDERS / SWEEP_ORDERS) ticks of a node answering the current state.
+const SWEEP_ORDERS = ROLE_CHUNK / 2; // two reads per order, so one multicall the size of the role reads
+async function sweepCancels(state: DurableObjectState, cfg: Config, deps: MarketDeps): Promise<void> {
+  const sql = state.storage.sql;
+  const after = Number(getMeta(sql, 'sweep_seq') ?? '0');
+  const pick = `SELECT seq, hash, maker, nonce FROM orders WHERE seq %s ? ORDER BY seq LIMIT ?`;
+  type Row = { seq: number; hash: Hex; maker: Hex; nonce: string };
+  const rows = sql.exec<Row>(pick.replace('%s', '>'), after, SWEEP_ORDERS).toArray();
+  if (rows.length < SWEEP_ORDERS) rows.push(...sql.exec<Row>(pick.replace('%s', '<='), after, SWEEP_ORDERS - rows.length).toArray());
+  if (rows.length === 0) return;
+  const chain = chainCtx(state, cfg, deps);
+  await chain.verify();
+  const states = await readCancelStates(chain, rows);
+  rows.forEach((r, i) => {
+    if (states[i].cancelled) cancelOrder(sql, r.hash);
+    else if (BigInt(r.nonce) < states[i].nonce) deleteBelowNonce(sql, r.maker, states[i].nonce);
+  });
+  setMeta(sql, 'sweep_seq', String(rows[rows.length - 1].seq));
 }
 
 /// Plan 6.2 "Cancels made on chain": `Cancelled` drops that order, `NonceIncremented` drops every order of that

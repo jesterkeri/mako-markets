@@ -161,6 +161,27 @@ export async function readOrderStates(c: ChainCtx, hashes: Hex[], chunk: number)
   return out;
 }
 
+/// Each order's cancelled flag and its maker's current nonce, two reads per order in one multicall. Throws if any read
+/// fails: a caller must not act on a guessed state.
+export async function readCancelStates(c: ChainCtx, orders: { hash: Hex; maker: Hex }[]): Promise<{ cancelled: boolean; nonce: bigint }[]> {
+  const res = await multicall(
+    c,
+    orders.flatMap((o) => [
+      { target: c.exchange, data: encodeCall('orders', [o.hash]) },
+      { target: c.exchange, data: encodeCall('nonces', [o.maker]) },
+    ]),
+  );
+  if (res.some((r) => !r.success)) throw new ChainError('rpc_error', 'multicall');
+  try {
+    return orders.map((_, i) => ({
+      cancelled: Boolean((decodeResult('orders', res[2 * i].returnData) as readonly [bigint, boolean])[1]),
+      nonce: BigInt(decodeResult('nonces', res[2 * i + 1].returnData) as bigint),
+    }));
+  } catch {
+    throw new ChainError('bad_response', 'orders');
+  }
+}
+
 export interface IntakeReads {
   market: MarketView;
   nonce: bigint;

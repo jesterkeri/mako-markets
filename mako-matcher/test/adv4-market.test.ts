@@ -86,6 +86,9 @@ describe('adversary 4: an alarm reading the logs while an order is booked (plan 
       // Y's reply arrives now: Y is booked, the cursor is moved back to 5000, the log read is still outstanding.
       gy.release();
       expect((await py).status).toBe(200);
+      // From here the state reads fail, so only the log reader can remove Y (adversary R41 fix: a cancel sweep reads
+      // state too and would find it at once).
+      h.w.hooks = async (method) => (method === 'eth_call' ? { error: { code: -32005, message: 'rate limited' } } : null);
       gl.release();
       await pal;
     });
