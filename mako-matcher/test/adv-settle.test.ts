@@ -89,6 +89,8 @@ describe('adversary: orders left marked in flight (plan 6.2 "Report back")', () 
       const p = mixed();
       r.w.code.set(p.makers[0].order.maker, '0x6080604052'); // the first maker's wallet is no longer supported
       r.w.onSend = () => ({ pending: true });
+      await drive(mk(sql), p, 1); // spec change (adversary R46): the first sighting of a lost wallet sends the parties back
+      expect(r.w.sent).toEqual([]);
       await drive(mk(sql), p, 1);
       expect(r.w.sent).toHaveLength(1);
       r.w.confirmedNonce.set(op, 1n); // the nonce passes the logged one with no receipt: stranded

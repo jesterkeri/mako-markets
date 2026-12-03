@@ -82,7 +82,11 @@ async function scenario(limit: number) {
       let ticks = 0;
       const sigOk = await Promise.all([taker, ...makers].map(async (x) => (await rpc({ ...net, fetch: makeFetch(r.w) }, chain.rpcUrl, 'eth_call', [{ to: EXCHANGE, data: encodeCall('isValidOrderSignature', [toTuple(x.order), x.signature]) }, 'latest'])) as { ok: boolean; result?: string }));
       const signaturesValid = sigOk.every((x) => x.ok && x.result === `0x${'0'.repeat(63)}1`);
-      for (; ticks < 6 && r.outcomes.length === 0; ticks++) {
+      // spec change (adversary R46): the first sighting of a lost wallet sends the parties back; the market proposes the
+      // same match again (resubmitted here), and the second sighting drops it
+      const learned = () => r.outcomes.some((o) => (o.body.dropped ?? []).length > 0 || o.body.applied);
+      for (; ticks < 6 && !learned(); ticks++) {
+        if (rows(sql, 'SELECT * FROM pending').length === 0 && rows(sql, 'SELECT * FROM in_flight').length === 0) await s.submit(p);
         used = 0;
         await s.run();
       }
@@ -97,7 +101,7 @@ describe('the settler stays inside the invocation subrequest limit while it rebu
     const { r, p, signaturesValid, pending } = await scenario(100_000);
     expect(signaturesValid).toBe(true);
     expect(r.w.sent).toHaveLength(1);
-    expect(r.outcomes[0].body.dropped).toEqual([{ hash: p.makers[6].hash, reason: 'unsupported_wallet' }]);
+    expect(r.outcomes.at(-1)!.body.dropped).toEqual([{ hash: p.makers[6].hash, reason: 'unsupported_wallet' }]);
     expect(pending).toBe(0);
   });
 
@@ -105,7 +109,7 @@ describe('the settler stays inside the invocation subrequest limit while it rebu
     const limit = Number(/^subrequests\s*=\s*(\d+)/m.exec((await import('../wrangler.toml?raw')).default)?.[1]);
     expect(limit).toBe(50);
     const { r, pending } = await scenario(limit);
-    expect(r.outcomes.length, 'the settler reported on the match within 6 ticks (it is not wedged on the same read)').toBeGreaterThan(0);
+    expect(r.outcomes.some((o) => (o.body.dropped ?? []).length > 0 || o.body.applied), 'the settler reported on the match within 6 ticks (it is not wedged on the same read)').toBe(true);
     expect(pending).toBe(0);
   });
 });

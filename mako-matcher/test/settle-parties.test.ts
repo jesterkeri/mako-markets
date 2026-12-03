@@ -14,6 +14,15 @@ function safes(r: Rig) {
 const mixed = () => prop('directTakerBuy', ['safeMakerSell', 'direct3Maker1Sell'], ['50000000', '50000000'], '100000000');
 const EVIL = `0x${'ee'.repeat(20)}` as Hex;
 
+// A lost wallet stands only on a second eth_getCode sighting (adversary R46): the first look sends the parties back
+// with nothing dropped, the market proposes the match again, and the second look drops it.
+async function twice(s: Parameters<typeof drive>[0], p: Parameters<typeof drive>[1], r: Rig) {
+  await drive(s, p);
+  expect(r.w.sent, 'nothing is sent on the first sighting').toEqual([]);
+  expect(r.outcomes.flatMap((o) => o.body.dropped ?? []), 'nothing is dropped on the first sighting').toEqual([]);
+  await drive(s, p);
+}
+
 describe('a contract party is re-checked before the settlement (plan 4.6)', () => {
   const changes: [string, (r: Rig, maker: Hex) => void][] = [
     ['its fallback handler changed', (r, m) => r.w.storage.set(`${m}:0x6c9a6c4a39284e37ed1cf53d337577d14212a4870fb976a4366c693b939918d5`, `0x${'0'.repeat(24)}${'33'.repeat(20)}`)],
@@ -26,14 +35,14 @@ describe('a contract party is re-checked before the settlement (plan 4.6)', () =
         safes(r);
         const p = mixed();
         change(r, p.makers[0].order.maker);
-        await drive(mk(sql), p);
+        await twice(mk(sql), p, r);
         expect(r.w.sent).toHaveLength(1);
         const d = decodeMatch(r.w.sent[0].input)!;
         expect(d.makers).toHaveLength(1);
         expect(d.makers[0].salt).toBe(BigInt(p.makers[1].order.salt));
         expect(d.takerFill).toBe(50_000_000n);
-        expect(r.outcomes[0].body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'unsupported_wallet' }]);
-        expect(r.outcomes[0].body.applied).toEqual([{ hash: p.taker.hash, fill: '50000000' }, { hash: p.makers[1].hash, fill: '50000000' }]);
+        expect(r.outcomes.at(-1)!.body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'unsupported_wallet' }]);
+        expect(r.outcomes.at(-1)!.body.applied).toEqual([{ hash: p.taker.hash, fill: '50000000' }, { hash: p.makers[1].hash, fill: '50000000' }]);
         expect(failures(sql)).toEqual([]);
       });
     });
@@ -44,9 +53,9 @@ describe('a contract party is re-checked before the settlement (plan 4.6)', () =
       safes(r);
       const p = SAFE_MATCH();
       r.w.storage.set(`${p.taker.order.maker}:0x${'0'.repeat(64)}`, `0x${'0'.repeat(24)}${'44'.repeat(20)}`);
-      await drive(mk(sql), p);
+      await twice(mk(sql), p, r);
       expect(r.w.sent).toEqual([]);
-      expect(r.outcomes[0].body.dropped).toEqual([{ hash: p.taker.hash, reason: 'unsupported_wallet' }]);
+      expect(r.outcomes.at(-1)!.body.dropped).toEqual([{ hash: p.taker.hash, reason: 'unsupported_wallet' }]);
     });
   });
 
@@ -56,9 +65,9 @@ describe('a contract party is re-checked before the settlement (plan 4.6)', () =
       // a mint whose first leg is a Safe-form order; its address no longer has the proxy code
       const p = prop('mintTakerBuy0', ['safeMakerSell', 'mintMakerBuy2'], ['100000000', '100000000'], '100000000', 'mint');
       r.w.code.set(p.makers[0].order.maker, '0x6080604052');
-      await drive(mk(sql), p);
+      await twice(mk(sql), p, r);
       expect(r.w.sent).toEqual([]);
-      expect(r.outcomes[0].body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'unsupported_wallet' }]);
+      expect(r.outcomes.at(-1)!.body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'unsupported_wallet' }]);
     });
   });
 
@@ -67,9 +76,9 @@ describe('a contract party is re-checked before the settlement (plan 4.6)', () =
       safes(r);
       const p = prop('safeTakerBuy', ['safeMakerSell'], ['100000000'], '100000000');
       r.w.code.set(p.makers[0].order.maker, '0x6080604052');
-      await drive(mk(sql), p);
+      await twice(mk(sql), p, r);
       expect(r.w.sent).toEqual([]);
-      expect(r.outcomes[0].body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'unsupported_wallet' }]);
+      expect(r.outcomes.at(-1)!.body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'unsupported_wallet' }]);
     });
   });
 });
@@ -80,10 +89,10 @@ describe('the simulation trace: every frame inside a check frame ran only allowl
       safes(r);
       const p = mixed();
       r.w.sim = (d) => (d!.makers.some((m) => m.maker.toLowerCase() === p.makers[0].order.maker) ? { extraRan: [EVIL], extraFor: p.makers[0].order.maker } : {});
-      await drive(mk(sql), p);
+      await twice(mk(sql), p, r);
       expect(r.w.sent).toHaveLength(1);
       expect(decodeMatch(r.w.sent[0].input)!.makers).toHaveLength(1);
-      expect(r.outcomes[0].body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'unsupported_wallet' }]);
+      expect(r.outcomes.at(-1)!.body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'unsupported_wallet' }]);
       expect(failures(sql)).toEqual([]);
     });
   });

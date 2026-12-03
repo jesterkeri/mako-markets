@@ -63,10 +63,18 @@ async function run(opts: { lost: number; kept: number; slowReceipt?: boolean }) 
     const report = r.deps(sql).report;
     r.over.report = async (m, b) => (count(), report(m, b));
 
-    for (let k = 0; k < opts.kept; k++) sql.exec(`INSERT INTO outbox (market_id, body) VALUES (?, ?)`, String(100 + k), JSON.stringify({ release: [] }));
     if (opts.slowReceipt) r.w.onSend = () => ({ pending: true });
     const s = mk(sql);
     expect((await s.submit(p)).accepted).toBe(true);
+    if (opts.lost > 0) {
+      // spec change (adversary R46): the first sighting of a lost wallet sends the parties back with nothing sent; the
+      // market proposes the same match again and the measured tick is the one that drops them and settles
+      await s.run();
+      expect(r.w.sent).toEqual([]);
+      expect(r.outcomes.flatMap((o) => o.body.dropped ?? [])).toEqual([]);
+      expect((await s.submit(p)).accepted).toBe(true);
+    }
+    for (let k = 0; k < opts.kept; k++) sql.exec(`INSERT INTO outbox (market_id, body) VALUES (?, ?)`, String(100 + k), JSON.stringify({ release: [] }));
     if (opts.slowReceipt) {
       used = 0;
       await s.run();
@@ -96,7 +104,7 @@ describe('the settler stays inside the subrequest limit (adversary R25)', () => 
       expect(most).toBeLessThanOrEqual(SUBREQUESTS);
       expect(r.w.sent).toHaveLength(1);
       expect(ticks).toHaveLength(1);
-      const settled = r.outcomes.find((o) => o.marketId === '1')!;
+      const settled = r.outcomes.find((o) => o.marketId === '1' && o.body.applied)!;
       expect(settled.body.applied).toHaveLength(1 + makers.length - lost);
       expect((settled.body.dropped ?? []).map((d: { hash: Hex }) => d.hash)).toEqual(makers.slice(makers.length - lost).map((m) => m.hash));
     });

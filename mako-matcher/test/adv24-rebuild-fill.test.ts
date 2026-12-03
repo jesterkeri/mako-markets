@@ -68,8 +68,9 @@ describe('adversary R24: a rebuilt direct match must still obey the fill rules (
       // legal as proposed: taker 0 left, a 0 left, b 95 left
       // the Safe's fallback handler changes before settlement: it is no longer a supported wallet and is dropped
       r.w.storage.set(`${b.order.maker}:0x6c9a6c4a39284e37ed1cf53d337577d14212a4870fb976a4366c693b939918d5`, `0x${'0'.repeat(24)}${'33'.repeat(20)}`);
+      await drive(mk(sql), p); // spec change (adversary R46): the first sighting of a lost wallet sends the parties back
       await drive(mk(sql), p);
-      expect(r.outcomes[0].body.dropped).toEqual([{ hash: b.hash, reason: 'unsupported_wallet' }]);
+      expect(r.outcomes.at(-1)!.body.dropped).toEqual([{ hash: b.hash, reason: 'unsupported_wallet' }]);
       // whatever the settler does next, no sent call may leave a party with 1 to 9 shares
       for (const s of r.w.sent) {
         const d = decodeMatch(s.input)!;

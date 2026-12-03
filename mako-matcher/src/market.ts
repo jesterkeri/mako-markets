@@ -585,7 +585,7 @@ async function releaseStaleMarks(state: DurableObjectState, cfg: Config, deps: M
     else if (c.filled > o.filled) applyFill(sql, h, c.filled - o.filled, deps.now());
   }
   releaseInFlight(sql, free, deps.now());
-  alert('stale_mark_released', `${free.length} order(s) marked for a hand-off the settler does not hold; fills read from the chain`);
+  alertEpisode(sql, deps.now(), alert, 'stale_mark_released', `${free.length} order(s) marked for a hand-off the settler does not hold; fills read from the chain`);
 }
 
 /// Logs alone can miss a cancel: a load-balanced provider can answer the block number from a node ahead of the one that

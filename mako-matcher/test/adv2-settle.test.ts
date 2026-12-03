@@ -20,10 +20,11 @@ describe('adversary 2: every order the market marked in flight is told back (pla
       // the Safe maker's code is no longer the supported proxy: round 0 drops it; the rebuilt match then simulates InsufficientGas
       r.w.code.set(safeMaker, '0x6080604052');
       r.w.sim = () => ({ revert: { name: 'InsufficientGas' } });
+      await drive(mk(sql), p, 2); // spec change (adversary R46): the first sighting of a lost wallet sends the parties back
       await drive(mk(sql), p, 2);
       expect(r.w.sent).toEqual([]);
-      expect(r.outcomes).toHaveLength(1);
-      const o = r.outcomes[0].body;
+      expect(r.outcomes).toHaveLength(2);
+      const o = r.outcomes[1].body;
       // The market flagged all three orders in flight. Each must be released or dropped, or it is stuck for good.
       const told = new Set<string>([...o.release, ...(o.dropped ?? []).map((d) => d.hash)]);
       for (const h of [p.taker.hash, p.makers[0].hash, p.makers[1].hash]) expect(told.has(h), `order ${h} is neither released nor dropped`).toBe(true);
@@ -36,6 +37,7 @@ describe('adversary 2: parties found unsupported are never forgotten (plan 4.6 "
     await withSettler(async (sql, r, mk) => {
       // four Safe-form makers whose addresses are not supported wallets in this world (no Safe code), one EOA maker
       const p = prop('directTakerBuy', ['direct3Maker1Sell', 'safeMakerSell', 'regMakerSell', 'regRevokedMakerSell', 'regSwappedMakerSell'], ['20000000', '20000000', '20000000', '20000000', '20000000'], '100000000');
+      await drive(mk(sql), p, 3); // spec change (adversary R46): the first sighting notes every lost wallet, the second drops them
       await drive(mk(sql), p, 3);
       const told = r.outcomes.flatMap((o) => (o.body.dropped ?? []).map((d) => d.hash));
       const progressed = r.w.sent.length > 0 || told.length > 0;

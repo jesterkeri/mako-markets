@@ -157,6 +157,16 @@ export class Settler {
   private setMeta(k: string, v: string) {
     this.d.sql.exec(`INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, k, v);
   }
+  /// A drop that rests on state a lagging node can show wrongly (a simulation, an eth_getCode at "latest") stands only
+  /// on a second sighting of the same reason for the same order within SIM_CONFIRM_MS (adversary R44, R46).
+  private secondSighting(h: Hex, why: string): boolean {
+    const now = this.d.now();
+    this.d.sql.exec(`DELETE FROM meta WHERE k LIKE 'sim_drop:%' AND CAST(v AS INTEGER) <= ?`, now - SIM_CONFIRM_MS);
+    const key = `sim_drop:${h}:${why}`;
+    if (this.meta(key) !== null) return true; // kept until it ages out, so a match returned for another party keeps it
+    this.setMeta(key, String(now));
+    return false;
+  }
   private today(): string {
     return utcDay(this.d.now());
   }
@@ -377,21 +387,25 @@ export class Settler {
 
       // Before simulating: every contract party is still a supported wallet, read at the latest block (plan 4.6).
       const contract = await this.contractParties(p);
-      let lost: Rec | null = null;
+      const lost: Rec[] = [];
       for (const r of contract) {
         if (supported.has(r.order.maker)) continue; // read once a tick: a rebuild does not read the same wallet again
         const code = await getCode(d.chain, r.order.maker);
         const single = await getStorageAt(d.chain, r.order.maker, `0x${'0'.repeat(64)}`);
         const handler = await getStorageAt(d.chain, r.order.maker, FALLBACK_HANDLER_SLOT);
-        if (classifyCode(code) !== 'contract' || !isSupportedSafe(code, single, handler)) {
-          lost = r;
-          break;
-        }
-        supported.add(r.order.maker);
+        if (classifyCode(code) !== 'contract' || !isSupportedSafe(code, single, handler)) lost.push(r);
+        else supported.add(r.order.maker);
       }
-      if (lost) {
-        dropped.push({ hash: lost.hash, reason: 'unsupported_wallet' });
-        const next = without(p, lost.hash);
+      if (lost.length) {
+        // A node before a Safe's deployment answers no code: a wallet is lost only on a second sighting (R46). Every lost
+        // party is noted before the parties go back, so the next proposal drops them all at once.
+        const firstSeen = lost.filter((r) => !this.secondSighting(r.hash, 'unsupported_wallet'));
+        if (firstSeen.length) return this.finish(p0, dropped.length ? { dropped } : {});
+        let next: WireProposal | null = p;
+        for (const r of lost) {
+          dropped.push({ hash: r.hash, reason: 'unsupported_wallet' });
+          next = next && without(next, r.hash);
+        }
         if (!next) return this.finish(p0, { dropped });
         p = next;
         continue;
@@ -406,18 +420,22 @@ export class Settler {
 
       // Every frame inside each contract party's check frame ran only allowlisted code.
       const frames = checkFrames(trace, d.chain.exchange, contract.map((r) => r.order.maker));
-      let bad: Rec | null = null;
+      const bad: Rec[] = [];
       for (const r of contract) {
         const f = frames.get(r.order.maker);
         if (!f) return this.hold(p0, 'check_frame_missing', `the trace shows no signature check for ${r.order.maker}; the match is held`, dropped);
-        if (outsiders(f, r.order.maker).length > 0) {
-          bad = r;
-          break;
-        }
+        if (outsiders(f, r.order.maker).length > 0) bad.push(r);
       }
-      if (bad) {
-        dropped.push({ hash: bad.hash, reason: 'unsupported_wallet' });
-        const next = without(p, bad.hash);
+      if (bad.length) {
+        // The wallets read supported at the latest block, so outside code in a lagging node's trace is older state: a
+        // party is dropped only on a second sighting (R46), and every one this trace shows is noted at once.
+        const firstSeen = bad.filter((r) => !this.secondSighting(r.hash, 'trace_outsider'));
+        if (firstSeen.length) return this.finish(p0, dropped.length ? { dropped } : {});
+        let next: WireProposal | null = p;
+        for (const r of bad) {
+          dropped.push({ hash: r.hash, reason: 'unsupported_wallet' });
+          next = next && without(next, r.hash);
+        }
         if (!next) return this.finish(p0, { dropped });
         p = next;
         continue;
@@ -671,18 +689,7 @@ export class Settler {
     // latest block can show an order unfunded or refused that is not (adversary R44, the class of R43's nonce drop). A
     // simulated drop for those reasons stands only when an earlier simulation within SIM_CONFIRM_MS showed the same
     // revert for the same order; the first time, the parties go back and a later tick tries again. A mined revert stands.
-    const confirmed = (h: Hex | undefined): boolean => {
-      if (ctx.sent || !h) return true;
-      const now = this.d.now();
-      this.d.sql.exec(`DELETE FROM meta WHERE k LIKE 'sim_drop:%' AND CAST(v AS INTEGER) <= ?`, now - SIM_CONFIRM_MS);
-      const key = `sim_drop:${h}:${name}`;
-      if (this.meta(key) !== null) {
-        this.d.sql.exec(`DELETE FROM meta WHERE k = ?`, key);
-        return true;
-      }
-      this.setMeta(key, String(now));
-      return false;
-    };
+    const confirmed = (h: Hex | undefined): boolean => ctx.sent || !h || this.secondSighting(h, name ?? 'revert');
 
     // Out of gas, or InsufficientGas, in a SENT transaction: rules 1 to 5 (plan 6.2).
     // (a sent revert always has its trace here: with none, onReceipt has already stopped the market)
@@ -748,6 +755,7 @@ export class Settler {
           this.d.alert('bad_signature_mismatch', 'the pair in the call differs from the stored record (a settler bug); the market stops');
           return this.finish(p, { stopMarket: 'BadSignature with a pair that differs from the stored record', dropped });
         }
+        if (!confirmed(hash)) return done();
         drop(hash, 'bad_signature', 'badsig');
         return done();
       }

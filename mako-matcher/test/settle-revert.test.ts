@@ -209,8 +209,11 @@ describe('BadSignature: blame comes from bytes (plan 6.2)', () => {
   it('found in simulation with the pair equal to the stored record: the order is dropped and not counted', async () => {
     await withSettler(async (sql, r, mk) => {
       r.w.sim = () => ({ revert: { name: 'BadSignature', args: [M] } });
-      await drive(mk(sql), DIRECT());
-      expect(r.outcomes[0].body.dropped).toEqual([{ hash: M, reason: 'bad_signature' }]);
+      const s = mk(sql);
+      await drive(s, DIRECT());
+      expect(r.outcomes[0].body.dropped ?? [], 'a simulated BadSignature stands only on a second sighting (R46)').toEqual([]);
+      await drive(s, DIRECT());
+      expect(r.outcomes[1].body.dropped).toEqual([{ hash: M, reason: 'bad_signature' }]);
       expect(failures(sql)).toEqual([]);
       expect(r.w.sent).toEqual([]);
     });

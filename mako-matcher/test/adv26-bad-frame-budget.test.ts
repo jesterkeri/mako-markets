@@ -70,6 +70,9 @@ describe('adversary R26: parties dropped by the simulation cost a trace each, in
       r.over.report = async (m, b) => (count(), report(m, b));
       for (let k = 0; k < 2; k++) sql.exec(`INSERT INTO outbox (market_id, body) VALUES (?, ?)`, String(100 + k), JSON.stringify({ release: [] }));
 
+      // spec change (adversary R46): a party caught by the trace is dropped only on a second sighting. The worst alarm is
+      // the one where every bad party was already sighted by an earlier simulation, so their sightings are seeded.
+      for (const m of makers.slice(0, 4)) sql.exec(`INSERT INTO meta (k, v) VALUES (?, ?)`, `sim_drop:${m.hash}:trace_outsider`, String(r.w.nowMs));
       const s = mk(sql);
       expect((await s.submit(p)).accepted).toBe(true);
       const ticks: number[] = [];
