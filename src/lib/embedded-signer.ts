@@ -50,10 +50,16 @@ let waiters: Waiter[] = [];
 /// Bumped by every sign-out. A signing operation remembers the value it started under and is cancelled if it
 /// changes, so nothing started before a sign-out completes after it.
 let signInGeneration = 0;
+/// The last address registered. A different one is a signer change: like a sign-out, it cancels every operation
+/// started under the old one (adversary on db8aea6: a signature from the old key came back after the bridge registered
+/// another wallet). A provider refresh for the same address changes nothing.
+let lastRegistered: string | null = null;
 
 /// Called by the Privy bridge when the embedded wallet that owns this account is ready (and again if it
 /// changes). The bridge registers only the wallet whose address is the account's signer.
 export function registerEmbeddedSigner(address: Address, provider: Eip1193Provider): void {
+  if (lastRegistered !== null && lastRegistered !== address.toLowerCase()) signInGeneration += 1;
+  lastRegistered = address.toLowerCase();
   active = { address, provider };
   failure = null;
   const ready = waiters;
@@ -231,6 +237,16 @@ export function orderFormFor(args: { read: OrderSignerRead; magicEoa: Address })
 /// (no record, no signing), and the wallet's own eth_chainId must equal the record's chain. `support` is the result of
 /// `precheckEmailSafe` for this Safe on this chain and must be `supported`. For form 'registered', `registeredSigner`
 /// is the `orderSigner(safe)` value read on chain and must equal the embedded EOA.
+/// The wallet's v as 27 or 28; any other answer is the documented refusal, not normalizeEcdsaV's internal error
+/// (adversary on db8aea6).
+function orderV(v: number): number {
+  try {
+    return normalizeEcdsaV(v);
+  } catch {
+    throw new OrderSigningRefused('bad_signature', 'The wallet returned an unusable signature.');
+  }
+}
+
 export async function signOrderForSafe(args: {
   order: OrderFields;
   safe: Address;
@@ -298,7 +314,7 @@ export async function signOrderForSafe(args: {
     if (signInGeneration !== generation) throw new EmbeddedSignerCancelled();
     const parts = splitSignature(raw);
     if (!parts) throw new OrderSigningRefused('bad_signature', 'The wallet returned an unusable signature.');
-    const canonical = `0x${parts.r.slice(2)}${parts.s.slice(2)}${normalizeEcdsaV(parts.v).toString(16)}`.toLowerCase() as Hex;
+    const canonical = `0x${parts.r.slice(2)}${parts.s.slice(2)}${orderV(parts.v).toString(16)}`.toLowerCase() as Hex;
     const who = await recoverStrict(hash, canonical);
     if (!who || !sameAddress(who, signer.address)) {
       throw new OrderSigningRefused('bad_signature', 'The wallet returned a signature that is not from your account.');
@@ -315,7 +331,7 @@ export async function signOrderForSafe(args: {
   if (signInGeneration !== generation) throw new EmbeddedSignerCancelled();
   const parts = splitSignature(raw);
   if (!parts) throw new OrderSigningRefused('bad_signature', 'The wallet returned an unusable signature.');
-  const v = normalizeEcdsaV(parts.v);
+  const v = orderV(parts.v);
   let who: Address;
   try {
     who = await recoverAddress({ hash: hashMessage({ raw: safeHash }), signature: { r: parts.r, s: parts.s, v: BigInt(v) } });

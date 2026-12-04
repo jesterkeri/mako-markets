@@ -57,10 +57,72 @@ function specifiers(sf: ts.SourceFile): string[] {
   visit(sf);
   return out;
 }
+/// Every string the program can see as written: each literal's value (escapes resolved), and every `+` chain of
+/// literals folded into one string (adversary on db8aea6: '\u0070ersonal_sign' and 'personal_' + 'sign' passed a scan
+/// of the printed source). Each is appended quoted, so the pins below match it as a literal.
+function literalValues(sf: ts.SourceFile): string[] {
+  const out: string[] = [];
+  const fold = (n: ts.Expression): string | null => {
+    if (ts.isStringLiteralLike(n)) return n.text;
+    if (ts.isParenthesizedExpression(n)) return fold(n.expression);
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const l = fold(n.left);
+      const r = l === null ? null : fold(n.right);
+      return l === null || r === null ? null : l + r;
+    }
+    if (ts.isTemplateExpression(n)) {
+      let t = n.head.text;
+      for (const span of n.templateSpans) {
+        const v = fold(span.expression);
+        if (v === null) return null;
+        t += v + span.literal.text;
+      }
+      return t;
+    }
+    return null;
+  };
+  const visit = (n: ts.Node) => {
+    if (ts.isStringLiteralLike(n) || ts.isBinaryExpression(n) || ts.isTemplateExpression(n)) {
+      const v = fold(n as ts.Expression);
+      if (v !== null) out.push(v);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
 /// A JSON-RPC method name as a literal in any quote style: '…', "…" or `…`.
 const method = (name: string) => new RegExp(`['"\`]${name}['"\`]`);
-const CODE = FILES.map((f) => ({ path: f.path, code: code(f.text, f.path) }));
+const CODE = FILES.map((f) => ({
+  path: f.path,
+  code: `${code(f.text, f.path)}\n${literalValues(parse(f.text, f.path)).map((v) => `'${v}'`).join('\n')}`,
+}));
 const filesMatching = (re: RegExp) => CODE.filter((f) => re.test(f.code)).map((f) => f.path).sort();
+
+/// Every named import from any `@privy-io/*` package, by file (the pin below). Harness.tsx: dev pages only;
+/// PrivyAuth.tsx: the provider, MFA, and the wallet handed to embedded-signer.ts; PrivyEmailBridge.tsx: sign-in (email
+/// code, wallet creation, the sign-in proof message); privy-server.ts: server-side session checks.
+const EXPECTED_PRIVY = [
+  'src/app/dev/privy-matrix/Harness.tsx: @privy-io/react-auth useCreateWallet',
+  'src/app/dev/privy-matrix/Harness.tsx: @privy-io/react-auth useLoginWithEmail',
+  'src/app/dev/privy-matrix/Harness.tsx: @privy-io/react-auth useMfa',
+  'src/app/dev/privy-matrix/Harness.tsx: @privy-io/react-auth useMfaEnrollment',
+  'src/app/dev/privy-matrix/Harness.tsx: @privy-io/react-auth usePrivy',
+  'src/app/dev/privy-matrix/Harness.tsx: @privy-io/react-auth useWallets',
+  'src/components/PrivyAuth.tsx: @privy-io/react-auth PrivyProvider',
+  'src/components/PrivyAuth.tsx: @privy-io/react-auth useMfa',
+  'src/components/PrivyAuth.tsx: @privy-io/react-auth usePrivy',
+  'src/components/PrivyAuth.tsx: @privy-io/react-auth useWallets',
+  'src/components/signin/PrivyEmailBridge.tsx: @privy-io/react-auth useCreateWallet',
+  'src/components/signin/PrivyEmailBridge.tsx: @privy-io/react-auth useLoginWithEmail',
+  'src/components/signin/PrivyEmailBridge.tsx: @privy-io/react-auth useMfa',
+  'src/components/signin/PrivyEmailBridge.tsx: @privy-io/react-auth useMfaEnrollment',
+  'src/components/signin/PrivyEmailBridge.tsx: @privy-io/react-auth usePrivy',
+  'src/components/signin/PrivyEmailBridge.tsx: @privy-io/react-auth useSignMessage',
+  'src/components/signin/PrivyEmailBridge.tsx: @privy-io/react-auth useWallets',
+  'src/lib/privy-server.ts: @privy-io/node NotFoundError',
+  'src/lib/privy-server.ts: @privy-io/node PrivyClient',
+];
 
 describe('the authenticator is never removable from Mako Market [G1]', () => {
   it('no module calls Privy’s MFA screen or any unenroll method', () => {
@@ -170,6 +232,33 @@ describe('the embedded wallet signs and exports only from the listed modules (it
     const body = orderSigner.slice(orderSigner.indexOf('export async function signOrderForSafe'));
     expect(body).toMatch(/order:\s*OrderFields/);
     expect(body).not.toMatch(/\bhash:\s*Hex/);
+  });
+
+  it('Privy is imported by name only, and exactly these names in exactly these files', () => {
+    // Why: Privy's own hooks reach the embedded wallet without any method string (adversary on db8aea6:
+    // useSendTransaction, useSignTransaction and useSign7702Authorization sign or send anything, and a namespace import
+    // reached useSignMessage past the named-import pin). A new hook, file or import form is a reviewed change here.
+    const seen: string[] = [];
+    for (const f of FILES) {
+      const sf = parse(f.text, f.path);
+      const visit = (n: ts.Node) => {
+        if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && n.moduleSpecifier.text.startsWith('@privy-io/')) {
+          const clause = n.importClause;
+          if (!clause || clause.name || (clause.namedBindings && !ts.isNamedImports(clause.namedBindings))) {
+            seen.push(`${f.path}: ${n.moduleSpecifier.text} imported whole`);
+          } else if (!clause.isTypeOnly && clause.namedBindings) {
+            for (const e of clause.namedBindings.elements) if (!e.isTypeOnly) seen.push(`${f.path}: ${n.moduleSpecifier.text} ${(e.propertyName ?? e.name).text}`);
+          }
+        } else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) && n.moduleSpecifier.text.startsWith('@privy-io/')) {
+          seen.push(`${f.path}: ${n.moduleSpecifier.text} re-exported`);
+        } else if (ts.isCallExpression(n) && n.arguments.length > 0 && ts.isStringLiteralLike(n.arguments[0]) && n.arguments[0].text.startsWith('@privy-io/')) {
+          seen.push(`${f.path}: ${n.arguments[0].text} loaded at run time`);
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+    }
+    expect(seen.sort()).toEqual(EXPECTED_PRIVY);
   });
 
   it('no production module imports a test file', () => {
