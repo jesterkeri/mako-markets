@@ -20,6 +20,7 @@ import {
   recoverStrict,
   sameAddress,
   validateOrderFields,
+  assertExpiryWindow,
   type OrderFields,
 } from './exchange-order';
 
@@ -65,6 +66,7 @@ export async function signOrderForWallet(args: {
   // One copy of the fields, taken before any await: what is validated is what is hashed and signed.
   args = { ...args, order: { ...args.order } };
   validateOrderFields(args.order);
+  assertExpiryWindow(args.order, Math.floor(Date.now() / 1000));
   const release = assertExchangeRelease({ chainId: args.chainId, exchange: args.exchange });
   if (!args.account) throw new WalletOrderRefused('not_connected', 'Connect your wallet to place an order.');
   if (!sameAddress(args.order.maker, args.account)) {

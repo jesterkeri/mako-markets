@@ -76,6 +76,16 @@ export function validateOrderFields(o: unknown): asserts o is OrderFields {
   if (!isBig(f.nonce, U64)) throw new OrderFieldsInvalid('nonce out of range');
 }
 
+/// The longest expiry the app signs, 7 days (plan 4.3; the matcher's MAX_EXPIRY_AHEAD_S): the contract honours a far
+/// future signature for as long as it says, so the cap holds only if the signer itself refuses a longer one.
+export const MAX_EXPIRY_AHEAD_S = 7 * 24 * 3600;
+
+/// Refuses an expiry already past or more than MAX_EXPIRY_AHEAD_S ahead of `nowS` (the signer's clock).
+export function assertExpiryWindow(o: OrderFields, nowS: number): void {
+  if (o.expiration <= BigInt(nowS)) throw new OrderFieldsInvalid('expiration is already past');
+  if (o.expiration > BigInt(nowS + MAX_EXPIRY_AHEAD_S)) throw new OrderFieldsInvalid('expiration is more than 7 days ahead');
+}
+
 export function exchangeDomain(d: ExchangeDomain) {
   return { name: ORDER_DOMAIN_NAME, version: ORDER_DOMAIN_VERSION, chainId: d.chainId, verifyingContract: d.exchange } as const;
 }

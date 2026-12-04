@@ -45,11 +45,13 @@ export function assertExchangeRelease(args: { chainId: unknown; exchange: unknow
   if (releases.length === 0) {
     throw new ExchangeReleaseError('no_record', 'Trading on Mako Market order books is not available in this build yet.');
   }
-  const release = typeof args.chainId === 'number' ? releases.find((r) => r.chainId === args.chainId) : undefined;
-  if (!release) {
+  const onChain = typeof args.chainId === 'number' ? releases.filter((r) => r.chainId === args.chainId) : [];
+  if (onChain.length === 0) {
     throw new ExchangeReleaseError('wrong_chain', 'Your wallet is on a network this order book does not run on. Switch network and try again.');
   }
-  if (typeof args.exchange !== 'string' || args.exchange.toLowerCase() !== release.address.toLowerCase()) {
+  // Every reviewed record on the chain counts (a redeploy may keep the old exchange's record beside the new one).
+  const release = typeof args.exchange === 'string' ? onChain.find((r) => r.address.toLowerCase() === (args.exchange as string).toLowerCase()) : undefined;
+  if (!release) {
     throw new ExchangeReleaseError('wrong_exchange', 'This order is for an exchange this build does not trust, so it was not signed.');
   }
   return release;

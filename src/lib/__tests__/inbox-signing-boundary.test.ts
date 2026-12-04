@@ -4,6 +4,7 @@
 // unreviewed. Each allow-list entry carries its reason; adding one is a reviewed change to this file.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = join(__dirname, '../../..');
@@ -23,9 +24,18 @@ function sourceFiles(dir: string): string[] {
   return out;
 }
 const FILES = sourceFiles(SRC).map((p) => ({ path: relative(ROOT, p), text: readFileSync(p, 'utf8') }));
-/// Code only: line comments and block comments removed, so a comment that names a call is not a call.
-const code = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
-const filesMatching = (re: RegExp) => FILES.filter((f) => re.test(code(f.text))).map((f) => f.path).sort();
+/// Code only: the file parsed by TypeScript and printed back without comments, so a comment that names a call is not
+/// a call, while string and template literals (whatever their quotes, and whatever "//" they contain) stay in the
+/// text the pins search. A regex stripper hid the rest of a line after a "//" inside a string (adversary on 989c6e9).
+const printer = ts.createPrinter({ removeComments: true });
+function code(t: string, path = 'file.ts'): string {
+  const kind = path.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  return printer.printFile(ts.createSourceFile(path, t, ts.ScriptTarget.Latest, false, kind));
+}
+/// A JSON-RPC method name as a literal in any quote style: '…', "…" or `…`.
+const method = (name: string) => new RegExp(`['"\`]${name}['"\`]`);
+const CODE = FILES.map((f) => ({ path: f.path, code: code(f.text, f.path) }));
+const filesMatching = (re: RegExp) => CODE.filter((f) => re.test(f.code)).map((f) => f.path).sort();
 
 describe('the authenticator is never removable from Mako Market [G1]', () => {
   it('no module calls Privy’s MFA screen or any unenroll method', () => {
@@ -42,10 +52,15 @@ describe('the embedded wallet signs and exports only from the listed modules (it
   });
 
   it('personal_sign: the Safe operation signer, and the dev-only matrix harness', () => {
-    expect(filesMatching(/['"]personal_sign['"]/)).toEqual([
+    expect(filesMatching(method('personal_sign'))).toEqual([
       'src/app/dev/privy-matrix/Harness.tsx', // dev pages only
       'src/lib/embedded-signer.ts', // signSafeOpHash (Safe operations) and signOrderForSafe (orders): the two Safe signing boundaries
     ]);
+  });
+
+  it('eth_sign (signs any 32 bytes): nowhere', () => {
+    // Why: raw eth_sign would sign whatever hash it is handed, the thing the no-hash rule of plan 8.1 forbids.
+    expect(filesMatching(method('eth_sign'))).toEqual([]);
   });
 
   it('Privy exportWallet: the export action (fresh code first), and the dev-only matrix harness', () => {
@@ -74,14 +89,14 @@ describe('the embedded wallet signs and exports only from the listed modules (it
   it('eth_signTypedData_v4 is requested only by the embedded signer, and wagmi useSignTypedData only by the wallet order signer', () => {
     // Why: the embedded wallet must only ever sign through signOrderForSafe's checks (release record, maker == Safe,
     // supported-Safe result, mismatch and sign-out guards); the wagmi hook belongs to external wallets only.
-    expect(filesMatching(/['"]eth_signTypedData_v4['"]/)).toEqual(['src/lib/embedded-signer.ts']);
+    expect(filesMatching(method('eth_signTypedData_v4'))).toEqual(['src/lib/embedded-signer.ts']);
     expect(filesMatching(/\buseSignTypedData\b/)).toEqual(['src/lib/wallet-order-signer.ts']);
   });
 
   it('embedded-signer.ts exports exactly signSafeOpHash and signOrderForSafe as signing functions', () => {
     // Why (plan 8.3): a function that signs any 32 bytes could be handed a SafeOp hash by a compromised server, so
     // the list of exported signers is pinned; signOrderForSafe takes typed fields, never a hash.
-    const src = code(readFileSync(join(SRC, 'lib/embedded-signer.ts'), 'utf8'));
+    const src = code(readFileSync(join(SRC, 'lib/embedded-signer.ts'), 'utf8'), 'embedded-signer.ts');
     const names = [...src.matchAll(/export\s+(?:async\s+)?function\s+(\w+)/g)].map((m) => m[1]).filter((n) => /^sign/i.test(n)).sort();
     expect(names).toEqual(['signOrderForSafe', 'signSafeOpHash']);
     expect(src).not.toMatch(/export\s+(?:const|let|var)\s+\w*sign\w*/i);
@@ -93,7 +108,7 @@ describe('the embedded wallet signs and exports only from the listed modules (it
   it('every order-signing path asserts the exchange release record first', () => {
     // Why (plan 8.1 step 1, 8.2): no record or a different chain or exchange signs nothing, including the wallet path.
     for (const file of ['lib/embedded-signer.ts', 'lib/wallet-order-signer.ts']) {
-      const src = code(readFileSync(join(SRC, file), 'utf8'));
+      const src = code(readFileSync(join(SRC, file), 'utf8'), file);
       expect(src, file).toMatch(/assertExchangeRelease\(/);
     }
   });
@@ -109,7 +124,7 @@ describe('the embedded wallet signs and exports only from the listed modules (it
 });
 
 describe('the wallet is created only after the server recorded the enrollment checkpoint (migration 0014)', () => {
-  const dialog = code(readFileSync(join(SRC, 'components/signin/SignInDialog.tsx'), 'utf8'));
+  const dialog = code(readFileSync(join(SRC, 'components/signin/SignInDialog.tsx'), 'utf8'), 'SignInDialog.tsx');
   /// The body of one handler, from its declaration to the next `const ... = async` handler.
   const handler = (name: string) => {
     const start = dialog.indexOf(`const ${name} = async`);

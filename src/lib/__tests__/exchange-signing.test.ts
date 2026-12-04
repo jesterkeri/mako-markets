@@ -1,7 +1,7 @@
 // Order signing for Mako's own order-book markets: the email Safe signer (embedded-signer.ts), the wallet signer
 // (wallet-order-signer.ts), the supported-Safe pre-check and the release record. Signatures are produced from the
 // vectors' public-label test keys and compared byte for byte with the recorded ones.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAddress, hashMessage, hashTypedData, keccak256, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 
@@ -96,12 +96,18 @@ function base(orderName: string) {
   return { order, keyName, owner, args: { order, safe: order.maker, magicEoa: owner, chainId: 10143, exchange: EXCHANGE, support: supported(order.maker) } };
 }
 
+// The vectors expire at 2,000,000,000 s; the signers refuse an expiry more than 7 days ahead of their clock, so the
+// clock is one hour before it.
+const VECTOR_NOW_MS = (2_000_000_000 - 3600) * 1000;
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(VECTOR_NOW_MS);
   (globalThis as { window?: unknown }).window = {};
   clearEmbeddedSigner();
   setExchangeReleasesForTest([RECORD]);
 });
 afterEach(() => {
+  vi.useRealTimers();
   delete (globalThis as { window?: unknown }).window;
   setExchangeReleasesForTest(null);
 });

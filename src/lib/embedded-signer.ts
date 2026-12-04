@@ -24,6 +24,7 @@ import {
   sameAddress,
   splitSignature,
   validateOrderFields,
+  assertExpiryWindow,
   type OrderFields,
 } from './exchange-order';
 
@@ -248,6 +249,7 @@ export async function signOrderForSafe(args: {
   args = { ...args, order: { ...args.order } };
   // Everything that can be refused without a wallet is refused first.
   validateOrderFields(args.order);
+  assertExpiryWindow(args.order, Math.floor(Date.now() / 1000));
   const release = assertExchangeRelease({ chainId: args.chainId, exchange: args.exchange });
   if (!sameAddress(args.order.maker, args.safe)) {
     throw new OrderSigningRefused('maker_not_safe', "This order isn't for your account's wallet, so it was not signed.");
