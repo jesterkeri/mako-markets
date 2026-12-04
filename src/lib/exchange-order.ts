@@ -3,7 +3,7 @@
 // Pure; no wallet, no network. The typed data is pinned to the shared vectors by
 // src/lib/__tests__/exchange-order.test.ts (type string, typehash, domain separator, every order hash).
 
-import { hashTypedData, recoverAddress, type Address, type Hex } from 'viem';
+import { hashTypedData, isAddress, recoverAddress, type Address, type Hex } from 'viem';
 
 export const ORDER_TYPES = {
   Order: [
@@ -66,7 +66,9 @@ export function validateOrderFields(o: unknown): asserts o is OrderFields {
   if (typeof o !== 'object' || o === null) throw new OrderFieldsInvalid('no order');
   const f = o as Record<string, unknown>;
   if (!isBig(f.salt, U256)) throw new OrderFieldsInvalid('salt out of range');
-  if (typeof f.maker !== 'string' || !ADDRESS.test(f.maker)) throw new OrderFieldsInvalid('maker is not an address');
+  // isAddress also refuses a mixed-case spelling with a bad EIP-55 checksum, which hashing would throw on after the
+  // wallet wait (adversary on 8314c94).
+  if (typeof f.maker !== 'string' || !ADDRESS.test(f.maker) || !isAddress(f.maker)) throw new OrderFieldsInvalid('maker is not an address');
   if (!isBig(f.marketId, U256)) throw new OrderFieldsInvalid('market out of range');
   if (!isInt(f.option, 0, U8)) throw new OrderFieldsInvalid('option out of range');
   if (typeof f.isBuy !== 'boolean') throw new OrderFieldsInvalid('side is not buy or sell');

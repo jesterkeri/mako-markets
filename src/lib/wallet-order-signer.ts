@@ -67,8 +67,9 @@ export async function signOrderForWallet(args: {
   args = { ...args, order: { ...args.order } };
   validateOrderFields(args.order);
   assertExpiryWindow(args.order, Math.floor(Date.now() / 1000));
-  const release = assertExchangeRelease({ chainId: args.chainId, exchange: args.exchange });
+  // A disconnected wallet has no chain either: say "connect", not "switch network" (adversary on 8314c94).
   if (!args.account) throw new WalletOrderRefused('not_connected', 'Connect your wallet to place an order.');
+  const release = assertExchangeRelease({ chainId: args.chainId, exchange: args.exchange });
   if (!sameAddress(args.order.maker, args.account)) {
     throw new WalletOrderRefused('maker_not_wallet', "This order isn't for the connected wallet, so it was not signed.");
   }
@@ -100,6 +101,9 @@ export async function signOrderForWallet(args: {
   if (!who || !sameAddress(who, args.account)) {
     throw new WalletOrderRefused('bad_signature', "This wallet's signature can't be used on order books.");
   }
+  // The wallet prompt can stay open for minutes: an order that expired meanwhile is never handed back (adversary on
+  // 8314c94).
+  assertExpiryWindow(args.order, Math.floor(Date.now() / 1000));
   return signature.toLowerCase() as Hex;
 }
 

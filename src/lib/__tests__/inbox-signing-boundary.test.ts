@@ -10,27 +10,52 @@ import { describe, expect, it } from 'vitest';
 const ROOT = join(__dirname, '../../..');
 const SRC = join(ROOT, 'src');
 
-function sourceFiles(dir: string): string[] {
+/// Every script Next can bundle (allowJs is on), and helper modules inside __tests__ directories too, since production
+/// code could import one. Only test files themselves (*.test.* / *.spec.*) are left out: they hold mocks of these very
+/// calls, and a separate pin below proves no production module imports one (adversary on 8314c94).
+const SCRIPT = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
+const TEST_FILE = /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
+function allScripts(dir: string): string[] {
   const out: string[] = [];
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
     if (statSync(p).isDirectory()) {
-      if (name === '__tests__' || name === 'node_modules') continue;
-      out.push(...sourceFiles(p));
-    } else if (/\.(ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name)) {
+      if (name !== 'node_modules') out.push(...allScripts(p));
+    } else if (SCRIPT.test(name)) {
       out.push(p);
     }
   }
   return out;
 }
-const FILES = sourceFiles(SRC).map((p) => ({ path: relative(ROOT, p), text: readFileSync(p, 'utf8') }));
+const SCRIPTS = allScripts(SRC);
+const FILES = SCRIPTS.filter((p) => !TEST_FILE.test(p)).map((p) => ({ path: relative(ROOT, p), text: readFileSync(p, 'utf8') }));
 /// Code only: the file parsed by TypeScript and printed back without comments, so a comment that names a call is not
 /// a call, while string and template literals (whatever their quotes, and whatever "//" they contain) stay in the
 /// text the pins search. A regex stripper hid the rest of a line after a "//" inside a string (adversary on 989c6e9).
 const printer = ts.createPrinter({ removeComments: true });
+function kindOf(path: string): ts.ScriptKind {
+  if (path.endsWith('.tsx')) return ts.ScriptKind.TSX;
+  if (path.endsWith('.jsx')) return ts.ScriptKind.JSX;
+  if (/\.[cm]?js$/.test(path)) return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
+}
+const parse = (t: string, path: string) => ts.createSourceFile(path, t, ts.ScriptTarget.Latest, true, kindOf(path));
 function code(t: string, path = 'file.ts'): string {
-  const kind = path.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  return printer.printFile(ts.createSourceFile(path, t, ts.ScriptTarget.Latest, false, kind));
+  return printer.printFile(parse(t, path));
+}
+/// The module specifiers a file loads: static import and export-from, import() and require() with a literal.
+function specifiers(sf: ts.SourceFile): string[] {
+  const out: string[] = [];
+  const visit = (n: ts.Node) => {
+    if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) out.push(n.moduleSpecifier.text);
+    if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference) && ts.isStringLiteral(n.moduleReference.expression)) out.push(n.moduleReference.expression.text);
+    if (ts.isCallExpression(n) && n.arguments.length > 0 && ts.isStringLiteralLike(n.arguments[0])) {
+      if (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require')) out.push(n.arguments[0].text);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
 }
 /// A JSON-RPC method name as a literal in any quote style: '…', "…" or `…`.
 const method = (name: string) => new RegExp(`['"\`]${name}['"\`]`);
@@ -95,14 +120,69 @@ describe('the embedded wallet signs and exports only from the listed modules (it
 
   it('embedded-signer.ts exports exactly signSafeOpHash and signOrderForSafe as signing functions', () => {
     // Why (plan 8.3): a function that signs any 32 bytes could be handed a SafeOp hash by a compromised server, so
-    // the list of exported signers is pinned; signOrderForSafe takes typed fields, never a hash.
-    const src = code(readFileSync(join(SRC, 'lib/embedded-signer.ts'), 'utf8'), 'embedded-signer.ts');
-    const names = [...src.matchAll(/export\s+(?:async\s+)?function\s+(\w+)/g)].map((m) => m[1]).filter((n) => /^sign/i.test(n)).sort();
-    expect(names).toEqual(['signOrderForSafe', 'signSafeOpHash']);
-    expect(src).not.toMatch(/export\s+(?:const|let|var)\s+\w*sign\w*/i);
-    const orderSigner = src.slice(src.indexOf('export async function signOrderForSafe'));
-    expect(orderSigner).toMatch(/order:\s*OrderFields/);
-    expect(orderSigner).not.toMatch(/\bhash:\s*Hex/);
+    // the signers are pinned; signOrderForSafe takes typed fields, never a hash. Read from the syntax tree, not by name
+    // (adversary on 8314c94: an export named approveDigest, an export list and a default export all passed a
+    // name-prefix pin): (1) every exported value is listed, whatever its name or export form; (2) every provider
+    // request in the file, and so every signing call, sits inside one of the two signers.
+    const path = 'src/lib/embedded-signer.ts';
+    const sf = parse(readFileSync(join(ROOT, path), 'utf8'), path);
+    const exported: string[] = [];
+    const exportedHere = (n: ts.Node) => ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    const isDefault = (n: ts.Node) => ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+    for (const st of sf.statements) {
+      if (ts.isExportAssignment(st)) exported.push('default');
+      else if (ts.isExportDeclaration(st)) {
+        if (st.isTypeOnly) continue;
+        if (!st.exportClause || !ts.isNamedExports(st.exportClause)) exported.push('*');
+        else for (const e of st.exportClause.elements) if (!e.isTypeOnly) exported.push(e.name.text);
+      } else if (exportedHere(st)) {
+        if (ts.isTypeAliasDeclaration(st) || ts.isInterfaceDeclaration(st)) continue;
+        if (isDefault(st)) exported.push('default');
+        else if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations) exported.push(d.name.getText(sf));
+        else exported.push((st as ts.FunctionDeclaration | ts.ClassDeclaration).name?.text ?? '?');
+      }
+    }
+    expect(exported.sort()).toEqual([
+      'EmbeddedSignerCancelled',
+      'EmbeddedSignerMismatch',
+      'EmbeddedSignerMissing',
+      'EmbeddedSignerNotReady',
+      'EmbeddedSignerUnavailable',
+      'OrderSigningRefused',
+      'clearEmbeddedSigner',
+      'markEmbeddedSignerMissing',
+      'markEmbeddedSignerUnavailable',
+      'orderFormFor', // picks 'safe' or 'registered' from a chain read; signs nothing
+      'registerEmbeddedSigner',
+      'signOrderForSafe',
+      'signSafeOpHash',
+    ]);
+    const SIGNERS = new Set(['signSafeOpHash', 'signOrderForSafe']);
+    const outside: string[] = [];
+    const visit = (n: ts.Node, fn: string | null) => {
+      const here = ts.isFunctionDeclaration(n) && n.parent === sf ? (n.name?.text ?? 'default') : fn;
+      if (ts.isPropertyAccessExpression(n) && n.name.text === 'request' && !(here && SIGNERS.has(here))) outside.push(`${here ?? 'top level'}: ${n.getText(sf)}`);
+      ts.forEachChild(n, (c) => visit(c, here));
+    };
+    visit(sf, null);
+    expect(outside).toEqual([]);
+    const orderSigner = code(readFileSync(join(ROOT, path), 'utf8'), path);
+    const body = orderSigner.slice(orderSigner.indexOf('export async function signOrderForSafe'));
+    expect(body).toMatch(/order:\s*OrderFields/);
+    expect(body).not.toMatch(/\bhash:\s*Hex/);
+  });
+
+  it('no production module imports a test file', () => {
+    // Why: test files are left out of these pins (they mock the very calls pinned here), which holds only while no
+    // production module can load one (adversary on 8314c94).
+    const bad: string[] = [];
+    for (const f of FILES) {
+      if (f.path.split('/').includes('__tests__')) continue;
+      for (const spec of specifiers(parse(f.text, f.path))) {
+        if (spec.split('/').includes('__tests__') || /\.(test|spec)(\.[cm]?[jt]sx?)?$/.test(spec)) bad.push(`${f.path} -> ${spec}`);
+      }
+    }
+    expect(bad).toEqual([]);
   });
 
   it('every order-signing path asserts the exchange release record first', () => {

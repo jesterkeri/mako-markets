@@ -284,6 +284,9 @@ export async function signOrderForSafe(args: {
     throw new OrderSigningRefused('wallet_chain_mismatch', 'Your wallet is on a different network. Switch network and try again.');
   }
 
+  // readySigner can wait up to 15 s for the wallet: the window is checked again right before the signature is asked
+  // for, and again once it returns (adversary on 8314c94).
+  assertExpiryWindow(args.order, Math.floor(Date.now() / 1000));
   const domain = { chainId: release.chainId, exchange: release.address };
   const hash = orderHash(args.order, domain);
 
@@ -300,6 +303,7 @@ export async function signOrderForSafe(args: {
     if (!who || !sameAddress(who, signer.address)) {
       throw new OrderSigningRefused('bad_signature', 'The wallet returned a signature that is not from your account.');
     }
+    assertExpiryWindow(args.order, Math.floor(Date.now() / 1000));
     return canonical;
   }
 
@@ -321,5 +325,6 @@ export async function signOrderForSafe(args: {
   if (!sameAddress(who, signer.address)) {
     throw new OrderSigningRefused('bad_signature', 'The wallet returned a signature that is not from your account.');
   }
+  assertExpiryWindow(args.order, Math.floor(Date.now() / 1000));
   return `0x${parts.r.slice(2)}${parts.s.slice(2)}${(v + 4).toString(16)}`.toLowerCase() as Hex;
 }
