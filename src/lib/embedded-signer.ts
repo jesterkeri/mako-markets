@@ -75,6 +75,9 @@ export function clearEmbeddedSigner(): void {
   active = null;
   failure = null;
   signInGeneration += 1;
+  // The next sign-in's first wallet is not a signer change (adversary on b5658b3: an operation started after A's
+  // sign-out, waiting for B's wallet, was cancelled when B's wallet registered).
+  lastRegistered = null;
   const pending = waiters;
   waiters = [];
   for (const w of pending) w.reject(new EmbeddedSignerCancelled());
@@ -320,6 +323,8 @@ export async function signOrderForSafe(args: {
       throw new OrderSigningRefused('bad_signature', 'The wallet returned a signature that is not from your account.');
     }
     assertExpiryWindow(args.order, Math.floor(Date.now() / 1000));
+    // recoverStrict awaited: a sign-out in that window still cancels (adversary on b5658b3)
+    if (signInGeneration !== generation) throw new EmbeddedSignerCancelled();
     return canonical;
   }
 
@@ -342,5 +347,6 @@ export async function signOrderForSafe(args: {
     throw new OrderSigningRefused('bad_signature', 'The wallet returned a signature that is not from your account.');
   }
   assertExpiryWindow(args.order, Math.floor(Date.now() / 1000));
+  if (signInGeneration !== generation) throw new EmbeddedSignerCancelled();
   return `0x${parts.r.slice(2)}${parts.s.slice(2)}${(v + 4).toString(16)}`.toLowerCase() as Hex;
 }
