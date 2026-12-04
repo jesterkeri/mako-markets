@@ -79,9 +79,11 @@ An order's pass tries every waiting booking in arrival order, not only its own, 
 booking. `handedOff` and `handoff` report a hand-off only when the request's own booking is in it; a booking handed off
 in another request's pass learns it from the feed.
 
-The two public routes (`POST /market/:id/orders`, `GET /book/:id`) answer a CORS preflight and send
-`Access-Control-Allow-Origin: *`, so a page on any origin can call them. The signature is the order's only
-authentication and no cookie is read. The secret-guarded routes answer no preflight.
+The two public routes (`POST /market/:id/orders`, `GET /book/:id`) answer browsers on Mako's own sites only
+(`ALLOWED_ORIGINS` in `src/index.ts`: makomarket.xyz, www, beta, localhost 3000/3001; owner 2026-12-04). A listed
+Origin is echoed back with `Vary: Origin`; any other origin gets no `Access-Control-Allow-Origin`. This keeps other
+sites' pages from posting through a visitor's browser. It does not stop a script outside a browser: the signature is
+still the order's only authentication, and no cookie is read. The secret-guarded routes answer no preflight.
 
 ## Not built yet (operations track)
 

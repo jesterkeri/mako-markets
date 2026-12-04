@@ -6,9 +6,10 @@
 //                                      Next.js side that sends it is slice 3)
 //   GET    /book/:id                   the book feed, aggregated levels, at most 2 seconds old
 //
-// The two public routes (POST orders, GET book) allow any origin, preflight included (Codex MATCHER R10 F4: plan 6.2
-// has the browser call them directly). An order's signature is its only authentication and the book is public; no
-// cookie or credential is read, so an origin list would protect nothing. The secret-guarded routes answer no preflight.
+// The two public routes (POST orders, GET book) answer browsers on Mako's own sites only, preflight included (Codex
+// MATCHER R10 F4: plan 6.2 has the browser call them directly; owner 2026-12-04: Mako's sites, not any origin). An
+// order's signature stays its only authentication: the list keeps other sites' pages from posting through a visitor's
+// browser, it does not stop a script outside a browser. The secret-guarded routes answer no preflight.
 import type { Env } from './env';
 import { readBody } from './body';
 import { FEED_MAX_AGE_MS } from './config';
@@ -76,12 +77,26 @@ export async function serveBook(env: Env, id: string, deps: FeedDeps): Promise<R
   return out;
 }
 
-const CORS = { 'access-control-allow-origin': '*' };
+/// Browser origins the public routes answer (owner 2026-12-04). Exact match on the Origin header, scheme and port included.
+export const ALLOWED_ORIGINS: readonly string[] = [
+  'https://makomarket.xyz',
+  'https://www.makomarket.xyz',
+  'https://beta.makomarket.xyz',
+  'http://localhost:3000',
+  'http://localhost:3001',
+];
 
-/// The same response with the public routes' CORS header (a forwarded or cached response's headers are immutable).
-function withCors(res: Response): Response {
+/// The CORS headers for this request: the origin echoed back when it is on the list, nothing otherwise. `Vary: Origin`
+/// either way, so a cache never hands one origin's answer to another.
+function corsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get('origin');
+  return origin !== null && ALLOWED_ORIGINS.includes(origin) ? { 'access-control-allow-origin': origin, vary: 'Origin' } : { vary: 'Origin' };
+}
+
+/// The same response with the public routes' CORS headers (a forwarded or cached response's headers are immutable).
+function withCors(res: Response, req: Request): Response {
   const out = new Response(res.body, res);
-  for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
+  for (const [k, v] of Object.entries(corsHeaders(req))) out.headers.set(k, v);
   return out;
 }
 
@@ -98,9 +113,9 @@ export default {
     const method = publicRoute(parts);
     if (method === null) return route(req, env, parts);
     if (req.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: { ...CORS, 'access-control-allow-methods': method, 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' } });
+      return new Response(null, { status: 204, headers: { ...corsHeaders(req), 'access-control-allow-methods': method, 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' } });
     }
-    return withCors(await route(req, env, parts));
+    return withCors(await route(req, env, parts), req);
   },
 } satisfies ExportedHandler<Env>;
 
