@@ -120,8 +120,10 @@ function timedRpc() {
 
 /// Minutes 0-59 a cron expression of the form "*", "*/n", "a-b/n" or "m" fires in.
 function cronMinutes(toml: string): Set<number> {
-  const expr = /^crons\s*=\s*\["([^"]+)"\]/m.exec(toml)?.[1];
-  if (!expr) throw new Error('no cron');
+  // A paused Worker (crons = []) is checked on the cron it resumes with, its "# RESUME:" line.
+  const paused = /^crons\s*=\s*\[\s*\]/m.test(toml);
+  const expr = (paused ? /^# RESUME: crons\s*=\s*\["([^"]+)"\]/m : /^crons\s*=\s*\["([^"]+)"\]/m).exec(toml)?.[1];
+  if (!expr) throw new Error(paused ? 'paused with no "# RESUME:" cron line' : 'no cron');
   const field = expr.split(/\s+/)[0];
   const out = new Set<number>();
   const m = /^(\*|\d+-\d+|\d+)(?:\/(\d+))?$/.exec(field);
