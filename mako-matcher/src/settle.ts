@@ -711,6 +711,10 @@ export class Settler {
         this.alertOnce('held_paused', 'the exchange is paused; every market is held');
         return done();
       case 'TradingClosed':
+        // A node that has not seen the market's creation reverts TradingClosed too (its stored close is 0). While the
+        // proposal's close is still ahead, a simulation alone closes nothing: the parties go back, and a real early close
+        // reaches the book through the market's own marketOf read (adversary R49). A mined revert, or a close passed, does.
+        if (!ctx.sent && p.tradingClose !== undefined && BigInt(p.tradingClose) > BigInt(Math.floor(this.d.now() / 1000))) return done();
         return done({ closed: true });
       case 'InsufficientGas': {
         // In the simulation: hold, and look again next tick; alert on the third in a row.
