@@ -244,6 +244,8 @@ export async function signOrderForSafe(args: {
     throw new Error('signOrderForSafe() must only run in the browser.');
   }
   const generation = signInGeneration;
+  // One copy of the fields, taken before any await: what is validated is what is hashed and signed.
+  args = { ...args, order: { ...args.order } };
   // Everything that can be refused without a wallet is refused first.
   validateOrderFields(args.order);
   const release = assertExchangeRelease({ chainId: args.chainId, exchange: args.exchange });

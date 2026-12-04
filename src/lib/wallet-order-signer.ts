@@ -62,6 +62,8 @@ export async function signOrderForWallet(args: {
   readCode: (address: Address) => Promise<string | null | undefined>;
   signTypedData: (request: TypedDataRequest) => Promise<Hex>;
 }): Promise<Hex> {
+  // One copy of the fields, taken before any await: what is validated is what is hashed and signed.
+  args = { ...args, order: { ...args.order } };
   validateOrderFields(args.order);
   const release = assertExchangeRelease({ chainId: args.chainId, exchange: args.exchange });
   if (!args.account) throw new WalletOrderRefused('not_connected', 'Connect your wallet to place an order.');
