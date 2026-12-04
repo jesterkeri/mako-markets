@@ -35,6 +35,13 @@ async function regAccount(h: Harness, n: number, over: Partial<OrderTuple> = {})
 
 const ids = async (h: Harness) => (await h.sql<{ hash: string }>('SELECT hash FROM orders ORDER BY seq')).map((r) => r.hash);
 const meta = async (h: Harness, k: string) => (await h.sql<{ v: string }>('SELECT v FROM meta WHERE k = ?', k))[0]?.v ?? null;
+// A failing re-check drops an order only on its second sighting, on a later tick (adversary on 5bae408): `look` runs
+// the first tick and checks the order is still there, the second tick then drops it.
+async function twoLooks(h: Harness, kept: string[]): Promise<void> {
+  await h.tick();
+  expect(await ids(h), 'nothing is dropped on the first sighting').toEqual(kept);
+  await h.tick();
+}
 const viewsRun = (h: Harness) => h.w.inner.filter((n) => n === 'isValidOrderSignature').length;
 
 let h: Harness;
@@ -49,7 +56,7 @@ describe('an OrderSignerSet log makes the account\'s resting orders be checked a
     h.w.orderSigner.delete(a.order.maker);
     h.w.block = 5010n;
     h.w.logSigner(a.order.maker, ZERO, 5005n);
-    await h.tick();
+    await twoLooks(h, [a.hash, b.hash]);
     expect(await ids(h)).toEqual([b.hash]);
     expect(await meta(h, 'log_cursor')).toBe('5010');
   });
@@ -68,7 +75,7 @@ describe('an OrderSignerSet log makes the account\'s resting orders be checked a
     h.w.orderSigner.delete(V.safes.safeRegRevoked.address.toLowerCase() as Hex);
     h.w.block = 5010n;
     h.w.logSigner(V.safes.safeRegRevoked.address.toLowerCase() as Hex, ZERO, 5003n);
-    await h.tick();
+    await twoLooks(h, [ok.hash, gone.hash]);
     expect(await ids(h)).toEqual([ok.hash]);
   });
 
@@ -77,7 +84,7 @@ describe('an OrderSignerSet log makes the account\'s resting orders be checked a
     h.w.orderSigner.set(a.order.maker, STRANGER);
     h.w.block = 5010n;
     h.w.logSigner(a.order.maker, STRANGER, 5005n);
-    await h.tick();
+    await twoLooks(h, [a.hash]);
     expect(await ids(h)).toEqual([]);
   });
 
@@ -96,7 +103,7 @@ describe('an OrderSignerSet log makes the account\'s resting orders be checked a
     h.w.orderSigner.delete(a.order.maker);
     h.w.block = 5010n;
     h.w.logSigner(a.order.maker, OWNER, 5006n);
-    await h.tick();
+    await twoLooks(h, [a.hash]);
     expect(await ids(h)).toEqual([]);
   });
 
@@ -140,13 +147,15 @@ describe('an OrderSignerSet log makes the account\'s resting orders be checked a
 
   it('an account with no resting order costs no read and queues nothing', async () => {
     const a = await regAccount(h, 1);
+    const stranger = `0x${'77'.repeat(20)}` as Hex;
     h.w.block = 5010n;
-    h.w.logSigner(`0x${'77'.repeat(20)}` as Hex, OWNER, 5005n);
+    h.w.logSigner(stranger, OWNER, 5005n);
     const before = h.w.calls.length;
     await h.tick();
+    // the sweep re-checks `a` (it has a registered order; adversary on 5bae408), never the stranger
     const reads = h.w.calls.slice(before).filter((c) => c.method === 'eth_getCode' || c.method === 'eth_getStorageAt');
-    expect(reads).toEqual([]);
-    expect(await meta(h, 'signer_pending')).toBeNull();
+    expect(reads.map((c) => c.address)).not.toContain(stranger);
+    expect(await meta(h, 'signer_pending') ?? '').not.toContain(stranger);
     expect(await ids(h)).toEqual([a.hash]);
   });
 });
@@ -158,7 +167,7 @@ describe('logs of accounts with no order cannot crowd out a real one', () => {
     h.w.block = 5010n;
     for (let i = 0; i < SIGNER_ACCOUNTS_PER_TICK * 2; i++) h.w.logSigner(`0x${(0xdead0000 + i).toString(16).padStart(40, '0')}` as Hex, OWNER, 5001n + BigInt(i % 4));
     h.w.logSigner(a.order.maker, ZERO, 5009n);
-    await h.tick();
+    await twoLooks(h, [a.hash]);
     expect(await ids(h)).toEqual([]);
   });
 });
@@ -198,7 +207,7 @@ describe('each account at most once per tick, and a check that errors keeps the 
     expect(await meta(h, 'signer_pending')).toBe(a.order.maker);
     expect((await h.alerts()).map((x) => x.code)).toContain('signer_recheck_failed');
     h.w.fail = null;
-    await h.tick();
+    await twoLooks(h, [a.hash]);
     expect(await ids(h)).toEqual([]);
     expect(await meta(h, 'signer_pending')).toBeNull();
   });
@@ -213,7 +222,7 @@ describe('each account at most once per tick, and a check that errors keeps the 
     expect(await ids(h)).toEqual([a.hash]);
     expect(await meta(h, 'signer_pending')).toBe(a.order.maker);
     h.w.revert = {};
-    await h.tick();
+    await twoLooks(h, [a.hash]);
     expect(await ids(h)).toEqual([]);
   });
 
@@ -228,10 +237,12 @@ describe('each account at most once per tick, and a check that errors keeps the 
     h.w.hooks = async (method, params) => (method === 'eth_getCode' && broken.has(String(params[0]).toLowerCase() as Hex) ? { error: { code: -32000, message: 'down' } } : null);
     await h.tick(); // the first SIGNER_ACCOUNTS_PER_TICK accounts are exactly the failing ones
     expect(await ids(h)).toHaveLength(failing.length + 1);
-    await h.tick(); // the one not reached is first now
+    await h.tick(); // the one not reached is first now: its first sighting
+    expect(await ids(h)).toHaveLength(failing.length + 1);
+    await h.tick(); // its second look, though the failing accounts were retried twice
     expect(await ids(h)).toEqual(failing.map((o) => o.hash));
     h.w.hooks = null;
-    await h.tick();
+    await twoLooks(h, failing.map((o) => o.hash));
     expect(await ids(h)).toEqual([]);
   });
 
@@ -240,7 +251,7 @@ describe('each account at most once per tick, and a check that errors keeps the 
     h.w.orderSigner.delete(a.order.maker);
     h.w.block = 5010n;
     h.w.logSigner(a.order.maker, ZERO, 5005n);
-    await h.tick();
+    await twoLooks(h, [a.hash]);
     expect(await ids(h)).toEqual([]);
     expect(h.settled).toEqual([]);
     expect((await h.alerts()).filter((x) => x.detail.includes(a.order.maker))).toEqual([]);
@@ -254,6 +265,8 @@ describe('an order in flight is never deleted by a recheck', () => {
     h.w.orderSigner.delete(a.order.maker);
     h.w.block = 5010n;
     h.w.logSigner(a.order.maker, ZERO, 5005n);
+    await h.tick();
+    expect(await h.sql('SELECT hash, remove_at_release FROM orders'), 'first sighting: kept, not flagged').toEqual([{ hash: a.hash, remove_at_release: 0 }]);
     await h.tick();
     expect(await h.sql('SELECT hash, remove_at_release FROM orders')).toEqual([{ hash: a.hash, remove_at_release: 1 }]);
     await runInDurableObject(h.stub, (_i, state) => releaseInFlight(state.storage.sql, [a.hash], NOW_MS));
@@ -280,13 +293,20 @@ describe('the tick stays inside its budget', () => {
         return inner(...a);
       };
     }
-    const before = h.w.calls.length;
-    await h.tick();
-    const used = h.w.calls.length - before + settlerReads;
-    expect(used, `subrequests in one tick (limit ${limit})`).toBeLessThanOrEqual(limit);
-    expect(await ids(h)).toHaveLength(n - SIGNER_ACCOUNTS_PER_TICK);
-    expect((await meta(h, 'signer_pending'))!.split(',')).toHaveLength(n - SIGNER_ACCOUNTS_PER_TICK);
-    await h.tick();
+    // every tick until the book is empty stays inside the limit; each tick checks at most SIGNER_ACCOUNTS_PER_TICK
+    // accounts and an order goes on its second look, so n accounts need 2n / SIGNER_ACCOUNTS_PER_TICK ticks, rounded up
+    const ticks = Math.ceil((2 * n) / SIGNER_ACCOUNTS_PER_TICK);
+    for (let t = 0; t < ticks; t++) {
+      const before = h.w.calls.length;
+      settlerReads = 0;
+      await h.tick();
+      const used = h.w.calls.length - before + settlerReads;
+      expect(used, `subrequests in tick ${t + 1} (limit ${limit})`).toBeLessThanOrEqual(limit);
+      if (t === 0) {
+        expect(await ids(h), 'nothing is dropped on the first sighting').toHaveLength(n);
+        expect(viewsRun(h)).toBe(SIGNER_ACCOUNTS_PER_TICK);
+      }
+    }
     expect(await ids(h)).toEqual([]);
     expect(await meta(h, 'signer_pending')).toBeNull();
   });

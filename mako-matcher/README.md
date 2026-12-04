@@ -32,8 +32,13 @@ address and the operator key unset (as committed) the settler sends nothing.
   nonce logs; each named account that has a resting order is queued (meta `signer_pending`) and at most
   `SIGNER_ACCOUNTS_PER_TICK` (5) queued accounts are re-checked per tick, once each, against the latest block (never
   the log's `signer`): intake's plan, then one multicall of the exchange's check for its orders. A failing order goes
-  through `cancelOrder` (an order in flight is flagged and goes at release); a check that errors keeps the order and
-  queues the account again behind the others. Counted against no one. The settler takes a registered party's
+  through `cancelOrder` (an order in flight is flagged and goes at release) only on its second sighting, on a later
+  tick (meta `signer_fail:<hash>`, aged out after `SIM_CONFIRM_MS`, the settler's rule), so one answer from a node that
+  has not seen a registration or a Safe deployment yet drops nothing; a node lagging across both looks still drops. A
+  check that errors keeps the order and queues the account again behind the others, with one `signer_recheck_failed`
+  alert per episode. The per-tick cancel sweep also queues every swept account with a registered or Safe-form order
+  that was not re-checked in the last 10 minutes (`SIGNER_SWEEP_RECHECK_MS`), so a revoke whose log a lagging log node
+  never showed is still caught, without re-reading five accounts every tick. Counted against no one. The settler takes a registered party's
   `isOwner` frame as its check frame (allowlist check and out-of-gas blame, plan 6.2).
 - **Book and matching** (`src/book.ts`, `src/match.ts`): one SQLite row per order and signature; price-time
   priority; self-trade skipping; direct, mint and merge proposals with the per-kind fill rule. It never proposes a

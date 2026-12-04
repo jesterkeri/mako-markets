@@ -236,7 +236,8 @@ async function run(seed: number, steps: number): Promise<string[]> {
 
 describe('adversary R31: market and settler on one chain, random sequences judged by a model', () => {
   for (let seed = 1; seed <= 8; seed++) {
-    it(`seed ${seed}`, async () => {
+    // About 20 s a seed alone on this machine; two at once passed the 30 s default (timing only, assertions unchanged).
+    it(`seed ${seed}`, { timeout: 120_000 }, async () => {
       const v = await run(seed, 60);
       expect(v).toEqual([]);
     });

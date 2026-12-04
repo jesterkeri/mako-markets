@@ -184,12 +184,15 @@ describe.skipIf(reason !== null)('advsig2: intake and the order-signer re-check 
     }
     const alerts: string[] = [];
     queueSignerAccounts(sql, [V.safes.safeRegRevoked.address.toLowerCase() as Hex, V.safes.safeRegMaker.address.toLowerCase() as Hex]);
-    await recheckSigners(sql, { ...chainOf(), verify }, (code) => void alerts.push(code));
+    await recheckSigners(sql, { ...chainOf(), verify }, (code) => void alerts.push(code), Date.now());
     expect(alerts).toEqual([]);
     expect(book(sql)).toHaveLength(3);
     await safeExec('safeRegRevoked', exchange, exch('setOrderSigner', [ZERO]));
     queueSignerAccounts(sql, [V.safes.safeRegRevoked.address.toLowerCase() as Hex]);
-    await recheckSigners(sql, { ...chainOf(), verify }, (code) => void alerts.push(code));
+    await recheckSigners(sql, { ...chainOf(), verify }, (code) => void alerts.push(code), Date.now());
+    // A failing re-check drops only on its second sighting (adversary on 5bae408): the first look keeps the book.
+    expect(book(sql)).toHaveLength(3);
+    await recheckSigners(sql, { ...chainOf(), verify }, (code) => void alerts.push(code), Date.now() + 1000);
     expect(alerts).toEqual([]);
     expect(book(sql)).toEqual([orderHash(c.o, { chainId: CHAIN_ID, exchange })]);
   });
@@ -204,7 +207,10 @@ describe.skipIf(reason !== null)('advsig2: intake and the order-signer re-check 
     await safeExec('safeRegSwapped', V.safes.safeRegSwapped.address, encodeFunctionData({ abi: SAFE_ABI, functionName: 'swapOwner', args: ['0x0000000000000000000000000000000000000001', regKey('safeRegSwapped').address, stranger] }));
     const alerts: string[] = [];
     queueSignerAccounts(sql, [V.safes.safeRegSwapped.address.toLowerCase() as Hex]);
-    await recheckSigners(sql, { ...chainOf(), verify }, (code) => void alerts.push(code));
+    await recheckSigners(sql, { ...chainOf(), verify }, (code) => void alerts.push(code), Date.now());
+    // A failing re-check drops only on its second sighting (adversary on 5bae408): the first look keeps the book.
+    expect(book(sql)).toHaveLength(1);
+    await recheckSigners(sql, { ...chainOf(), verify }, (code) => void alerts.push(code), Date.now() + 1000);
     expect(alerts).toEqual([]);
     expect(book(sql)).toEqual([]);
   });
@@ -241,7 +247,10 @@ describe.skipIf(reason !== null)('advsig2: intake and the order-signer re-check 
     await safeExec(safe, exchange, exch('setOrderSigner', [ZERO]));
     const alerts: string[] = [];
     queueSignerAccounts(sql, [safeAddr]);
-    await recheckSigners(sql, { ...chainOf(), verify }, (code) => void alerts.push(code));
+    await recheckSigners(sql, { ...chainOf(), verify }, (code) => void alerts.push(code), Date.now());
+    // A failing re-check drops only on its second sighting (adversary on 5bae408): the first look keeps the book.
+    expect(book(sql)).toHaveLength(2);
+    await recheckSigners(sql, { ...chainOf(), verify }, (code) => void alerts.push(code), Date.now() + 1000);
     expect(alerts).toEqual([]);
     expect(book(sql)).toEqual([hash]);
   });

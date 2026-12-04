@@ -13,7 +13,7 @@ import { buildFeed } from './feed';
 import { utcDay } from './settle';
 import { intakeOrder } from './intake';
 import { propose, type Proposal } from './match';
-import { clearSignerQueue, queueSignerAccounts, recheckSigners } from './signers';
+import { clearSignerQueue, queueSignerAccounts, queueSweptAccounts, recheckSigners } from './signers';
 import { parseMarketId } from './routing';
 
 export interface MarketDeps {
@@ -521,7 +521,7 @@ export async function handleAlarm(state: DurableObjectState, env: Env, deps: Mar
   // Accounts whose order signer changed, queued by the log read above or by an earlier tick: their resting orders are
   // checked again before anything is matched (plan 6.2). One alert per episode, like every per-tick fault (adversary R35).
   try {
-    await recheckSigners(sql, chainCtx(state, cfg, deps), alert);
+    await recheckSigners(sql, chainCtx(state, cfg, deps), alert, deps.now());
   } catch (err) {
     alertEpisode(sql, deps.now(), alert, 'signer_recheck_failed', err instanceof Error ? err.name : 'error');
   }
@@ -624,6 +624,11 @@ async function sweepCancels(state: DurableObjectState, cfg: Config, deps: Market
     if (states[i].cancelled) cancelOrder(sql, r.hash);
     else if (BigInt(r.nonce) < states[i].nonce) deleteBelowNonce(sql, r.maker, states[i].nonce);
   });
+  // An OrderSignerSet log a lagging log node never showed is caught here too (adversary on 5bae408, the signer twin of
+  // R41): every swept account whose orders the chain can re-judge (not self-signed) and that was not re-checked in the
+  // last SIGNER_SWEEP_RECHECK_MS is queued, so a revoked or replaced key's orders leave within that window plus one
+  // sweep rotation and the queue's turn, without re-checking five accounts every tick.
+  queueSweptAccounts(sql, rows.map((r) => r.maker), deps.now());
   setMeta(sql, 'sweep_seq', String(rows[rows.length - 1].seq));
 }
 

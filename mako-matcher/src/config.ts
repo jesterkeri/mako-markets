@@ -43,6 +43,9 @@ export const IDLE_RECHECK_MS = 10 * 60_000;
 /// order of it), so with the tick's other reads (at most 17) an invocation stays under wrangler.toml's `subrequests = 50`.
 /// The rest wait in the queue (meta `signer_pending`) for the next tick.
 export const SIGNER_ACCOUNTS_PER_TICK = 5;
+/// The cancel sweep queues a swept account for the order-signer re-check only if it was not re-checked within this
+/// long, so a quiet book costs at most one re-check per account per window, not five accounts' reads every tick.
+export const SIGNER_SWEEP_RECHECK_MS = 10 * 60_000;
 /// Plan 3.1: MAX_MAKERS.
 export const MAX_MAKERS = 10;
 /// The market Durable Object wakes this often while its book is not empty.

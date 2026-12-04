@@ -47,7 +47,9 @@ describe('Codex MATCHER R5 F1: an account refused after the market read the list
       const rows: [number, boolean, number][] = [[1, false, 40], [2, false, 45], [3, true, 50]]; // asks at 40, 45; bid at 50 newest
       for (const [n, isBuy, price] of rows) {
         const t: OrderTuple = { salt: BigInt(n), maker: W(n), marketId: 1n, option: 0, isBuy, price, size: 10n * SH, expiration: BigInt(NOW_S + 86_400), nonce: 0n };
-        insertOrder(state.storage.sql, t, `0x${n.toString(16).padStart(64, '0')}` as Hex, '0x11', 0n, 0n, NOW_MS);
+        // Plain wallet orders (self-signed): the stand-in signature cannot be judged, and the signer sweep re-checks only
+        // orders the chain can re-judge, as intake would have marked these.
+        insertOrder(state.storage.sql, t, `0x${n.toString(16).padStart(64, '0')}` as Hex, '0x11', 0n, 0n, NOW_MS, false, true);
       }
     });
     refuseAfterSnapshot(W(1), 2); // the best ask's account, refused right after the pass read the list

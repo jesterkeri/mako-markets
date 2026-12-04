@@ -77,8 +77,12 @@ describe('adversary pass 1: zero-cost accounts must not use up the re-check quot
     // bound of 2 held on 73fdca8 only because the victim was not checked at all. Tightened to exactly the victim's 3.
     expect(reads.length).toBe(3);
     expect(reads.map((c) => c.address)).toEqual(Array(3).fill(victim.order.maker.toLowerCase()));
-    // the revoked registration's order is gone after ONE tick; on 73fdca8 it waits behind the EOA accounts (queue: ${meta})
+    // the victim's check ran in the FIRST tick (its 3 reads above; on 73fdca8 it waited behind the EOA accounts). Since the
+    // rebase a failing re-check drops only on its second sighting (adversary on 5bae408), so that tick records the
+    // sighting and the order goes on the next tick.
+    expect(await meta(h, `signer_fail:${victim.hash}`), 'the first tick saw the revoke').not.toBeNull();
+    await h.tick();
     const left = await ids(h);
-    expect(left, `still on the book after one tick, queue = ${await meta(h, 'signer_pending')}`).not.toContain(victim.hash);
+    expect(left, `still on the book after the second look, queue = ${await meta(h, 'signer_pending')}`).not.toContain(victim.hash);
   });
 });

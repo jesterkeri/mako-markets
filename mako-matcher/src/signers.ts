@@ -3,11 +3,12 @@
 // latest block and never the log's `signer`. A check that errors keeps the order and the account stays queued; the queue
 // is in the book's own storage (meta `signer_pending`), so it outlives the cursor that has already moved past the log.
 import type { Hex } from 'viem';
-import type { Alert } from './alerts';
+import { alertEpisode, type Alert } from './alerts';
 import { encodeCall, decodeResult, type OrderTuple } from './abi';
 import { allOrders, cancelOrder, delMeta, getMeta, setMeta, type BookOrder } from './book';
 import { ChainError, multicall, type ChainCtx } from './chain';
-import { SIGNER_ACCOUNTS_PER_TICK } from './config';
+import { SIGNER_ACCOUNTS_PER_TICK, SIGNER_SWEEP_RECHECK_MS } from './config';
+import { SIM_CONFIRM_MS } from './settle';
 import { planSignature, type WalletMemo } from './intake';
 
 const KEY = 'signer_pending';
@@ -30,6 +31,17 @@ export function queueSignerAccounts(sql: SqlStorage, accounts: Iterable<Hex>): v
     if (sql.exec(`SELECT 1 FROM orders WHERE maker = ? AND self_signed = 0 LIMIT 1`, a).toArray().length > 0) queue.push(a);
   }
   writeQueue(sql, queue);
+}
+
+/// The cancel sweep's share (a revoke whose log a lagging log node never showed): queue only accounts not re-checked
+/// within SIGNER_SWEEP_RECHECK_MS. Accounts named by an OrderSignerSet log are queued by queueSignerAccounts directly.
+export function queueSweptAccounts(sql: SqlStorage, accounts: Iterable<Hex>, now: number): void {
+  const due: Hex[] = [];
+  for (const a of accounts) {
+    const at = getMeta(sql, `signer_checked:${a}`);
+    if (at === null || Number(at) <= now - SIGNER_SWEEP_RECHECK_MS) due.push(a);
+  }
+  queueSignerAccounts(sql, due);
 }
 
 export function clearSignerQueue(sql: SqlStorage): void {
@@ -67,27 +79,53 @@ async function failing(chain: ChainCtx & { verify(): Promise<void> }, orders: Bo
   return { drop, errored };
 }
 
-/// One tick's share of the queue: at most SIGNER_ACCOUNTS_PER_TICK accounts, each once. Orders that fail go through
-/// cancelOrder (an order in flight is flagged and goes at release). An account whose check errored is queued again
-/// behind the others.
-export async function recheckSigners(sql: SqlStorage, chain: ChainCtx & { verify(): Promise<void> }, alert: Alert): Promise<void> {
+/// A failing check drops an order only on its second sighting, on a later tick (adversary on 5bae408: one answer from
+/// a node that has not seen the registration or the Safe's deployment yet dropped a valid order for good; the same rule
+/// as the settler's simulated drops, adversary R44/R46). The first sighting is kept in meta `signer_fail:<hash>` until
+/// it ages out after SIM_CONFIRM_MS, and the account is queued again so the second look comes next tick. A check that
+/// passes clears it. Limit (as in the settler): a node lagging across both looks still drops.
+function confirmedFailure(sql: SqlStorage, hash: Hex, now: number): boolean {
+  const key = `signer_fail:${hash}`;
+  if (getMeta(sql, key) !== null) return true;
+  setMeta(sql, key, String(now));
+  return false;
+}
+
+/// One tick's share of the queue: at most SIGNER_ACCOUNTS_PER_TICK accounts, each once. Orders that fail twice go
+/// through cancelOrder (an order in flight is flagged and goes at release). An account whose check errored, or that has
+/// a first sighting waiting for its second, is queued again behind the others.
+export async function recheckSigners(sql: SqlStorage, chain: ChainCtx & { verify(): Promise<void> }, alert: Alert, now: number): Promise<void> {
+  sql.exec(`DELETE FROM meta WHERE k LIKE 'signer_fail:%' AND CAST(v AS INTEGER) <= ?`, now - SIM_CONFIRM_MS);
+  sql.exec(`DELETE FROM meta WHERE k LIKE 'signer_checked:%' AND CAST(v AS INTEGER) <= ?`, now - SIGNER_SWEEP_RECHECK_MS);
   const queue = readQueue(sql);
   if (queue.length === 0) return;
   const retry: Hex[] = [];
   for (const account of queue.slice(0, SIGNER_ACCOUNTS_PER_TICK)) {
     const orders = allOrders(sql).filter((o) => o.maker === account);
     if (orders.length === 0) continue;
+    setMeta(sql, `signer_checked:${account}`, String(now));
     try {
       const r = await failing(chain, orders);
-      for (const hash of r.drop) cancelOrder(sql, hash);
-      if (r.errored) {
-        retry.push(account);
-        alert('signer_recheck_failed', 'an order-signer re-check did not answer; its orders are kept and checked again next tick');
+      const failed = new Set(r.drop);
+      let again = r.errored;
+      for (const o of orders) {
+        if (!failed.has(o.hash)) {
+          if (!r.errored) delMeta(sql, `signer_fail:${o.hash}`);
+          continue;
+        }
+        if (confirmedFailure(sql, o.hash, now)) {
+          cancelOrder(sql, o.hash);
+          delMeta(sql, `signer_fail:${o.hash}`);
+        } else again = true;
       }
+      if (again) retry.push(account);
+      // One alert per episode, like every per-tick fault (adversary R35; on 5bae408 a re-check outage pushed the
+      // market_stopped row out of the 200-row table).
+      if (r.errored) alertEpisode(sql, now, alert, 'signer_recheck_failed', 'an order-signer re-check did not answer; its orders are kept and checked again next tick');
     } catch (err) {
       retry.push(account);
-      alert('signer_recheck_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'error');
+      alertEpisode(sql, now, alert, 'signer_recheck_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'error');
     }
   }
-  writeQueue(sql, [...queue.slice(SIGNER_ACCOUNTS_PER_TICK), ...retry]);
+  writeQueue(sql, [...queue.slice(SIGNER_ACCOUNTS_PER_TICK), ...retry.filter((a, i) => retry.indexOf(a) === i)]);
 }
