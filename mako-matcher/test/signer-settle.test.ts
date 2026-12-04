@@ -43,6 +43,15 @@ describe('a registered-signer party settles (T2b)', () => {
   });
 });
 
+// A party lost to a lagging node's answer is dropped only on its second sighting (adversary R44/R46): the first look
+// sends nothing and drops nothing, the second drops.
+async function twice(s: Parameters<typeof drive>[0], p: Parameters<typeof drive>[1], r: Rig) {
+  await drive(s, p);
+  expect(r.w.sent, 'nothing is sent on the first sighting').toEqual([]);
+  expect(r.outcomes.flatMap((o) => o.body.dropped ?? []), 'nothing is dropped on the first sighting').toEqual([]);
+  await drive(s, p);
+}
+
 describe('a registered-signer party is checked like any contract party (plan 4.6)', () => {
   it('its check frame ran other code: the party is dropped, not counted, and the match is rebuilt without it', async () => {
     await withSettler(async (sql, r, mk) => {
@@ -51,10 +60,10 @@ describe('a registered-signer party is checked like any contract party (plan 4.6
       const p = prop('directTakerBuy', ['regMakerSell', 'direct3Maker1Sell'], ['50000000', '50000000'], '100000000');
       p.makers[0] = recOfReg('regMakerSell');
       r.w.sim = (d) => (d!.makers.some((m) => m.maker.toLowerCase() === p.makers[0].order.maker) ? { extraRan: [EVIL], extraFor: p.makers[0].order.maker } : {});
-      await drive(mk(sql), p);
+      await twice(mk(sql), p, r);
       expect(r.w.sent).toHaveLength(1);
       expect(decodeMatch(r.w.sent[0].input)!.makers).toHaveLength(1);
-      expect(r.outcomes[0].body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'unsupported_wallet' }]);
+      expect(r.outcomes.at(-1)!.body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'unsupported_wallet' }]);
       expect(failures(sql)).toEqual([]);
     });
   });
@@ -64,9 +73,9 @@ describe('a registered-signer party is checked like any contract party (plan 4.6
       regSafes(r, 'safeRegTaker', 'safeRegMaker');
       const p = t2b();
       r.w.storage.set(`${p.makers[0].order.maker}:0x${'0'.repeat(64)}`, `0x${'0'.repeat(24)}${'44'.repeat(20)}`);
-      await drive(mk(sql), p);
+      await twice(mk(sql), p, r);
       expect(r.w.sent).toEqual([]);
-      expect(r.outcomes[0].body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'unsupported_wallet' }]);
+      expect(r.outcomes.at(-1)!.body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'unsupported_wallet' }]);
     });
   });
 
@@ -89,9 +98,9 @@ describe('a registration that is gone when the match is simulated or sent', () =
       p.taker = recOfReg('regTakerBuy');
       p.makers = [recOfReg('regRevokedMakerSell')];
       r.w.sim = () => ({ revert: { name: 'BadSignature', args: [p.makers[0].hash] } });
-      await drive(mk(sql), p);
+      await twice(mk(sql), p, r);
       expect(r.w.sent).toEqual([]);
-      expect(r.outcomes[0].body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'bad_signature' }]);
+      expect(r.outcomes.at(-1)!.body.dropped).toEqual([{ hash: p.makers[0].hash, reason: 'bad_signature' }]);
       expect(failures(sql)).toEqual([]);
     });
   });
