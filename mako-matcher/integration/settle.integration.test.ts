@@ -159,10 +159,14 @@ describe.skipIf(reason !== null)('the settler against a real node (anvil, Monad 
     const sell = await order(MAKER, { isBuy: false, price: 55 });
     const broke = await order(BROKE, { isBuy: true, price: 60 }); // BROKE has no cash in the exchange
     const nonceBefore = await pub.getTransactionCount({ address: OPERATOR.address });
+    // a simulated party drop stands only on its second sighting (R44): the first look drops nothing and sends nothing
     await s.submit(direct(broke, sell));
     for (let i = 0; i < 4 && outcomes.length === 0; i++) await s.run();
-    expect(outcomes[0].dropped).toEqual([{ hash: broke.hash, reason: 'insufficient_cash' }]);
-    expect(outcomes[0].applied).toBeUndefined();
+    expect(outcomes[0]?.dropped ?? [], 'nothing is dropped on the first sighting').toEqual([]);
+    await s.submit(direct(broke, sell));
+    for (let i = 0; i < 4 && outcomes.length === 1; i++) await s.run();
+    expect(outcomes[1].dropped).toEqual([{ hash: broke.hash, reason: 'insufficient_cash' }]);
+    expect(outcomes[1].applied).toBeUndefined();
     expect(q(sql, 'SELECT COUNT(*) AS n FROM failures')).toEqual([{ n: 0 }]);
     expect(q(sql, 'SELECT COUNT(*) AS n FROM send_log')).toEqual([{ n: 0 }]);
     expect(await pub.getTransactionCount({ address: OPERATOR.address })).toBe(nonceBefore);

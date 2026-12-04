@@ -113,13 +113,18 @@ describe.skipIf(reason !== null)('what the matcher proposes settles on the real 
     };
     return { s: new Settler(deps), outcomes, alerts };
   }
-  async function settle(p: ReturnType<typeof propose>) {
+  // sightings 2: a simulated party drop stands only on its second sighting (R44), so the first look must drop nothing
+  async function settle(p: ReturnType<typeof propose>, sightings = 1) {
     expect(p).not.toBeNull();
     const wire: WireProposal = { kind: p!.kind, marketId: p!.marketId.toString(), taker: rec(p!.taker), makers: p!.makers.map(rec), fills: p!.fills.map(String), takerFill: String(p!.takerFill) };
     const { s, outcomes, alerts } = mkSettler();
-    expect(await s.submit(wire)).toEqual({ accepted: true });
-    for (let i = 0; i < 10 && outcomes.length === 0; i++) await s.run();
-    return { outcome: outcomes[0], alerts };
+    for (let k = 0; k < sightings; k++) {
+      const before = outcomes.length;
+      expect(await s.submit(wire)).toEqual({ accepted: true });
+      for (let i = 0; i < 10 && outcomes.length === before; i++) await s.run();
+      if (k < sightings - 1) expect(outcomes[before]?.dropped ?? [], 'nothing is dropped on the first sighting').toEqual([]);
+    }
+    return { outcome: outcomes[outcomes.length - 1], alerts };
   }
   const pos = async (m: bigint, who: ReturnType<typeof key>, option: number) => (await pub.readContract({ address: exchange, abi: EXCHANGE_ABI as never, functionName: 'positionOf', args: [m, option, who.address] } as never)) as bigint;
 
@@ -229,7 +234,7 @@ describe.skipIf(reason !== null)('what the matcher proposes settles on the real 
     const sell = await book(m, W[2], { option: 0, isBuy: false, price: 50, size: 20n * SHARE });
     const buy = await book(m, W[0], { option: 0, isBuy: true, price: 60, size: 20n * SHARE });
     await call(ADMIN, exchange, EXCHANGE_ABI as never, 'setOperator', [W[2].address, true]);
-    const r = await settle(propose(buy, [sell, buy], opts(3)));
+    const r = await settle(propose(buy, [sell, buy], opts(3)), 2);
     await call(ADMIN, exchange, EXCHANGE_ABI as never, 'setOperator', [W[2].address, false]);
     expect(r.outcome.dropped).toEqual([{ hash: sell.hash, reason: 'partyrefused' }]);
   });
