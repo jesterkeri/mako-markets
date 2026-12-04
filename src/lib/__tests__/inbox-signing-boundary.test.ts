@@ -124,6 +124,15 @@ const EXPECTED_PRIVY = [
   'src/lib/privy-server.ts: @privy-io/node PrivyClient',
 ];
 
+/// Privy's signing and sending members used in those files (the pin below), each already pinned above for its reason.
+const EXPECTED_PRIVY_MEMBERS = [
+  'src/app/dev/privy-matrix/Harness.tsx: .getEthereumProvider', // dev pages only
+  'src/app/dev/privy-matrix/Harness.tsx: { exportWallet }', // dev pages only
+  'src/components/PrivyAuth.tsx: .getEthereumProvider', // EmbeddedSignerBridge: hands the provider to embedded-signer.ts
+  'src/components/PrivyAuth.tsx: { exportWallet }', // EmbeddedActionsProvider.exportKey: clears MFA, then exports
+  'src/components/signin/PrivyEmailBridge.tsx: { signMessage }', // useSignMessage: the sign-in proof message only
+];
+
 describe('the authenticator is never removable from Mako Market [G1]', () => {
   it('no module calls Privy’s MFA screen or any unenroll method', () => {
     expect(filesMatching(/showMfaEnrollmentModal|unenrollWith(Totp|Sms|Passkey)|\bunenroll\s*\(/)).toEqual([]);
@@ -259,6 +268,30 @@ describe('the embedded wallet signs and exports only from the listed modules (it
       visit(sf);
     }
     expect(seen.sort()).toEqual(EXPECTED_PRIVY);
+  });
+
+  it('in the modules that import Privy, its signing and sending members appear only where listed', () => {
+    // Why: usePrivy() and useWallets() are allowed imports, and their results sign or send with no method string
+    // (adversary on b5658b3: usePrivy().sendTransaction, usePrivy().signMessage and wallet.sign(m) added to
+    // PrivyAuth.tsx passed). Read from the syntax tree (member accesses and destructured names), so prose such as
+    // "sign in" is not counted.
+    const MEMBERS = new Set(['sign', 'signMessage', 'signTransaction', 'sendTransaction', 'signTypedData', 'signAuthorization', 'sign7702Authorization', 'signRawHash', 'signHash', 'exportWallet', 'getEthereumProvider']);
+    const privyFiles = new Set(EXPECTED_PRIVY.map((e) => e.split(':')[0]));
+    const seen: string[] = [];
+    for (const f of FILES.filter((x) => privyFiles.has(x.path))) {
+      const sf = parse(f.text, f.path);
+      const visit = (n: ts.Node) => {
+        if (ts.isPropertyAccessExpression(n) && MEMBERS.has(n.name.text)) seen.push(`${f.path}: .${n.name.text}`);
+        if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) && MEMBERS.has(n.argumentExpression.text)) seen.push(`${f.path}: .${n.argumentExpression.text}`);
+        if (ts.isBindingElement(n)) {
+          const key = n.propertyName ?? n.name;
+          if (ts.isIdentifier(key) && MEMBERS.has(key.text)) seen.push(`${f.path}: { ${key.text} }`);
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+    }
+    expect(seen.sort()).toEqual(EXPECTED_PRIVY_MEMBERS);
   });
 
   it('no production module imports a test file', () => {
