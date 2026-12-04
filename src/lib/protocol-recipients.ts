@@ -1,4 +1,5 @@
 import { MAKO_ADDRESS, PM_CONTRACT_ADDRESS, ROUNDS_ADDRESS } from './contract';
+import { exchangeReleaseAddresses } from './exchange-release-record';
 import { ROUNDS_RELEASE_RECORD } from './rounds-release-record';
 import { USDC_ADDRESS } from './usdc';
 
@@ -13,9 +14,10 @@ import { USDC_ADDRESS } from './usdc';
 /// The configured protocol addresses, lowercased. Rounds is refused from EITHER source: the reviewed release record
 /// or the environment variable. The app goes live on Rounds only when both agree, but a block list must not depend
 /// on that: a record with the variable unset or mistyped would otherwise let USDC reach Rounds (adversary on
-/// 91fe6ae).
+/// 91fe6ae). The order-book exchange is refused at every address its release record names (adversary on c893428: it
+/// credits cash only through deposit() and returns nothing sent to it otherwise).
 export function protocolRecipients(): string[] {
-  return [USDC_ADDRESS, MAKO_ADDRESS, PM_CONTRACT_ADDRESS, ROUNDS_ADDRESS, ROUNDS_RELEASE_RECORD?.address]
+  return [USDC_ADDRESS, MAKO_ADDRESS, PM_CONTRACT_ADDRESS, ROUNDS_ADDRESS, ROUNDS_RELEASE_RECORD?.address, ...exchangeReleaseAddresses()]
     .filter((a): a is `0x${string}` => typeof a === 'string' && a.length > 0)
     .map((a) => a.trim().toLowerCase());
 }

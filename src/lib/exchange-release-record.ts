@@ -40,6 +40,12 @@ export class ExchangeReleaseError extends Error {
 
 /// The one release the app was built for. Throws unless `chainId` and `exchange` equal an entry exactly. No record at
 /// all (today's state) refuses; so does a record for another chain, or another address on the right chain.
+/// Every exchange address the record names (any chain), for the USDC send block list (protocol-recipients.ts): USDC
+/// sent to the exchange outside deposit() cannot be returned.
+export function exchangeReleaseAddresses(): string[] {
+  return (testReleases ?? EXCHANGE_RELEASES).map((r) => r.address);
+}
+
 export function assertExchangeRelease(args: { chainId: unknown; exchange: unknown }): ExchangeRelease {
   const releases = testReleases ?? EXCHANGE_RELEASES;
   if (releases.length === 0) {
