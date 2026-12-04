@@ -3,6 +3,7 @@
 import Link from 'next/link';
 
 import { closeTimeOf, commentary, entryCloseOf, mmss, phaseAt, V1_ASSET, type Round, type RoundPhase } from '@/lib/rounds-model';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 import { useLiveNowSec } from '@/lib/use-live-clock';
 import { roundsContract, useRounds } from '@/lib/use-rounds';
 
@@ -42,7 +43,8 @@ function lineFor(f: NonNullable<Featured>, now: number): { label: string; value:
 /// Desktop: the strip under the header.
 /// Rounds not configured: the fallback, with no chain reads at all.
 export function HomeRoundsBand({ fallback }: { fallback: React.ReactNode }) {
-  return roundsContract ? <HomeRoundsBandLive fallback={fallback} /> : <>{fallback}</>;
+  // Paused (src/lib/rounds-status.ts): the caller's fallback, which says so.
+  return roundsContract && !ROUNDS_PAUSED ? <HomeRoundsBandLive fallback={fallback} /> : <>{fallback}</>;
 }
 
 function HomeRoundsBandLive({ fallback }: { fallback: React.ReactNode }) {

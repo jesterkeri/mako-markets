@@ -5,11 +5,12 @@ import { useSyncExternalStore } from 'react';
 import type { MascotMotion, MascotPose } from '@/components/Mascot';
 import { CIRCLE_FAUCET_URL, FAUCET_NETWORK } from '@/lib/list-states';
 import { SPONSOR_CAP_PER_USER_PER_DAY } from '@/lib/aa-constants';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 import type { NavKey } from '@/lib/shell-nav';
 
 // How to play (20a): the seven-step tour. Each step opens the page it explains (`?tour=<n>` on that page, so the
 // wallet menu's `/?tour=1` and Settings' Replay start it), lights that page's tab, and says only what is true of the
-// product today: rounds are live (the copy said "coming soon" until 2026-10-21); the creator fee and refunds follow the
+// product today: rounds are live unless ROUNDS_PAUSED (src/lib/rounds-status.ts, paused 2026-12-04) says otherwise; the creator fee and refunds follow the
 // Pools contract (MakoMarketsV4: 2% of the whole pool, forfeited below the minimum side ratio; a one-sided pool
 // settles as a refund); gas is sponsored for email accounts up to SPONSOR_CAP_PER_USER_PER_DAY; test USDC comes from
 // Circle's faucet.
@@ -53,8 +54,8 @@ export const TOUR_STEPS: readonly TourStep[] = [
     pose: 'mako-wave',
     motion: 'sway',
     title: 'Everything at a glance',
-    body: 'Pools closing soon, market news and 15-minute BTC rounds. Tap the Mako logo to come back here.',
-    bodyMobile: 'Pools are open now: bet YES or NO on what happens next, or call BTC in a 15-minute round.',
+    body: ROUNDS_PAUSED ? 'Pools closing soon and market news. Tap the Mako logo to come back here.' : 'Pools closing soon, market news and 15-minute BTC rounds. Tap the Mako logo to come back here.',
+    bodyMobile: ROUNDS_PAUSED ? 'Pools are open now: bet YES or NO on what happens next.' : 'Pools are open now: bet YES or NO on what happens next, or call BTC in a 15-minute round.',
     mobile: { dir: 'row', width: 120 },
   },
   {
@@ -64,12 +65,14 @@ export const TOUR_STEPS: readonly TourStep[] = [
     style: 'tab',
     pose: '14-timer',
     motion: 'tick',
-    title: 'Call BTC in 15 minutes',
-    body: 'This tab lists the rounds. You go UP or DOWN on BTC over 15 minutes, settled on Chainlink prices.',
-    bodyMobile: '15-minute BTC rounds: go UP or DOWN, settled on Chainlink prices.',
+    title: ROUNDS_PAUSED ? 'Rounds is paused' : 'Call BTC in 15 minutes',
+    body: ROUNDS_PAUSED
+      ? "Rounds isn't available for now. Rounds already open still settle and pay out, and anything you are owed is claimed from Me."
+      : 'This tab lists the rounds. You go UP or DOWN on BTC over 15 minutes, settled on Chainlink prices.',
+    bodyMobile: ROUNDS_PAUSED ? "Rounds isn't available for now. Open rounds still pay out; claim from Me." : '15-minute BTC rounds: go UP or DOWN, settled on Chainlink prices.',
     facts: [
       ['LENGTH', '15 MIN'],
-      ['STATUS', 'LIVE'],
+      ['STATUS', ROUNDS_PAUSED ? 'PAUSED' : 'LIVE'],
       ['SETTLED BY', 'CHAINLINK'],
     ],
     mobile: { dir: 'row', width: 118 },
