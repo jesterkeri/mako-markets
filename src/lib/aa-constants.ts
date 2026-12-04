@@ -84,6 +84,10 @@ export const PENDING_TTL_MS = 5 * 60_000;
 /// (Joshua, 2026-10-15). Every user-facing count reads this constant.
 export const SPONSOR_CAP_PER_USER_PER_DAY = 20;
 
+/// Exit allowance (OFFCHAIN_MATCHING_PLAN §6.4, owner-approved 2026-10-24): `mx_cancel_all` and `mx_withdraw` count
+/// against this separate 4 a day per account, never against the 20 above, and nothing else counts against the 4.
+export const SPONSOR_EXIT_CAP_PER_USER_PER_DAY = 4;
+
 /// Phase 1E send-USDC per-op cap, in USDC base units (6 decimals).
 /// 100 USDC for testnet. Defends Pimlico's per-op sponsorship budget
 /// against runaway-amount user error and limits blast radius if a
