@@ -39,7 +39,8 @@ address and the operator key unset (as committed) the settler sends nothing.
   alert per episode. The per-tick cancel sweep also queues every swept account with a registered or Safe-form order
   that was not re-checked in the last 10 minutes (`SIGNER_SWEEP_RECHECK_MS`), so a revoke whose log a lagging log node
   never showed is still caught, without re-reading five accounts every tick. Those go to a second queue (meta
-  `signer_sweep`) that only gets the slots the first leaves, so a logged change never waits behind the sweep; an account
+  `signer_sweep`) that gets the slots the first leaves and always at least one a tick, so a logged change never waits behind the sweep
+  and a flood of logged changes never starves it; an account
   with a first sighting is looked at again on the very next tick (front of the first queue), an errored one goes to the
   back. Counted against no one. The settler takes a registered party's
   `isOwner` frame as its check frame (allowlist check and out-of-gas blame, plan 6.2).

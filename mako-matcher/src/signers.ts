@@ -101,7 +101,8 @@ function confirmedFailure(sql: SqlStorage, hash: Hex, now: number): boolean {
   return false;
 }
 
-/// One tick's share: at most SIGNER_ACCOUNTS_PER_TICK accounts, each once, the first queue before the sweep queue.
+/// One tick's share: at most SIGNER_ACCOUNTS_PER_TICK accounts, each once, the first queue before the sweep queue,
+/// with one slot kept for the sweep queue whenever it has work.
 /// Orders that fail twice go through cancelOrder (an order in flight is flagged and goes at release). An account with a
 /// first sighting goes to the front of the first queue, so its second look is the next tick, long before the marker
 /// ages out; one whose check errored goes to the back of the first queue, behind the others.
@@ -111,8 +112,11 @@ export async function recheckSigners(sql: SqlStorage, chain: ChainCtx & { verify
   const queue = readQueue(sql);
   const sweep = readQueue(sql, SWEEP_KEY);
   if (queue.length === 0 && sweep.length === 0) return;
-  const fromFirst = queue.slice(0, SIGNER_ACCOUNTS_PER_TICK);
-  const fromSweep = sweep.filter((a) => !queue.includes(a)).slice(0, SIGNER_ACCOUNTS_PER_TICK - fromFirst.length);
+  // One slot a tick stays the sweep's while it has work (adversary advsig5 on 883549b: five accounts re-registering
+  // their key every tick filled every slot, and a Safe that removed its owner, which logs nothing, was never looked at).
+  const waiting = sweep.filter((a) => !queue.includes(a));
+  const fromFirst = queue.slice(0, SIGNER_ACCOUNTS_PER_TICK - (waiting.length > 0 ? 1 : 0));
+  const fromSweep = waiting.slice(0, SIGNER_ACCOUNTS_PER_TICK - fromFirst.length);
   const confirm: Hex[] = []; // a first sighting: looked at again on the very next tick, before its marker can age out
   const retry: Hex[] = []; // a check that errored: back of the first queue, behind the others
   for (const account of [...fromFirst, ...fromSweep]) {
