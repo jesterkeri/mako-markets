@@ -298,6 +298,9 @@ async function watchOnce(cfg: WatchConfig, deps: WatchDeps, meta: Meta, nowS: nu
       if (!results[i].success) return walletsOnFail(cfg, deps, meta, nowS, rpcFail(`round-${ids[i]}-failed`, res, ids));
       const r = decodeFunctionResult({ abi: WATCH_ABI, functionName: 'roundOf', args: [0n], data: results[i].returnData });
       const start = Number(r.startTime);
+      // adversary pass 23: a refunded round is stored once and never re-read, so an impossible time from one bad node
+      // answer would be kept for good and break every alert line built from it. Not a plausible unix time: fail the run.
+      if (!(start + duration < 2 ** 32)) return walletsOnFail(cfg, deps, meta, nowS, rpcFail(`round-${ids[i]}-bad-time`, res, ids));
       rounds.push({
         id: ids[i],
         status: Number(r.status),
