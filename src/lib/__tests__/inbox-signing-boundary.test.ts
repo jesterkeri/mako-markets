@@ -44,7 +44,7 @@ describe('the embedded wallet signs and exports only from the listed modules (it
   it('personal_sign: the Safe operation signer, and the dev-only matrix harness', () => {
     expect(filesMatching(/['"]personal_sign['"]/)).toEqual([
       'src/app/dev/privy-matrix/Harness.tsx', // dev pages only
-      'src/lib/embedded-signer.ts', // signSafeOpHash, the one Safe-operation signing boundary
+      'src/lib/embedded-signer.ts', // signSafeOpHash (Safe operations) and signOrderForSafe (orders): the two Safe signing boundaries
     ]);
   });
 
@@ -60,8 +60,42 @@ describe('the embedded wallet signs and exports only from the listed modules (it
     expect(privySign).toEqual(['src/components/signin/PrivyEmailBridge.tsx']); // the proof message (privy-gated-signin.ts)
   });
 
-  it('signTypedData: nowhere', () => {
-    expect(filesMatching(/\bsignTypedData\b/)).toEqual([]);
+  it('signTypedData (any spelling, wagmi hook or eth_signTypedData_v4): exactly two modules, both order signers', () => {
+    // OFFCHAIN_MATCHING_PLAN 8.3, with the registered-signer fallback in scope (S1 decision record: it fired). Before
+    // the order book, nothing signed typed data. Now an order is signed typed-data-wise in exactly two places, and a
+    // third appearing would be an unreviewed signing path. The match is any spelling of the name (hook, action or the
+    // JSON-RPC method string), because 'eth_signTypedData_v4' has no word boundary before 'sign'.
+    expect(filesMatching(/signTypedData/i)).toEqual([
+      'src/lib/embedded-signer.ts', // signOrderForSafe, registered form: the embedded EOA signs the Order typed data (plan 4.5)
+      'src/lib/wallet-order-signer.ts', // wagmi useSignTypedData: a connected wallet signs its own Order (plan 8.2)
+    ]);
+  });
+
+  it('eth_signTypedData_v4 is requested only by the embedded signer, and wagmi useSignTypedData only by the wallet order signer', () => {
+    // Why: the embedded wallet must only ever sign through signOrderForSafe's checks (release record, maker == Safe,
+    // supported-Safe result, mismatch and sign-out guards); the wagmi hook belongs to external wallets only.
+    expect(filesMatching(/['"]eth_signTypedData_v4['"]/)).toEqual(['src/lib/embedded-signer.ts']);
+    expect(filesMatching(/\buseSignTypedData\b/)).toEqual(['src/lib/wallet-order-signer.ts']);
+  });
+
+  it('embedded-signer.ts exports exactly signSafeOpHash and signOrderForSafe as signing functions', () => {
+    // Why (plan 8.3): a function that signs any 32 bytes could be handed a SafeOp hash by a compromised server, so
+    // the list of exported signers is pinned; signOrderForSafe takes typed fields, never a hash.
+    const src = code(readFileSync(join(SRC, 'lib/embedded-signer.ts'), 'utf8'));
+    const names = [...src.matchAll(/export\s+(?:async\s+)?function\s+(\w+)/g)].map((m) => m[1]).filter((n) => /^sign/i.test(n)).sort();
+    expect(names).toEqual(['signOrderForSafe', 'signSafeOpHash']);
+    expect(src).not.toMatch(/export\s+(?:const|let|var)\s+\w*sign\w*/i);
+    const orderSigner = src.slice(src.indexOf('export async function signOrderForSafe'));
+    expect(orderSigner).toMatch(/order:\s*OrderFields/);
+    expect(orderSigner).not.toMatch(/\bhash:\s*Hex/);
+  });
+
+  it('every order-signing path asserts the exchange release record first', () => {
+    // Why (plan 8.1 step 1, 8.2): no record or a different chain or exchange signs nothing, including the wallet path.
+    for (const file of ['lib/embedded-signer.ts', 'lib/wallet-order-signer.ts']) {
+      const src = code(readFileSync(join(SRC, file), 'utf8'));
+      expect(src, file).toMatch(/assertExchangeRelease\(/);
+    }
   });
 
   it('wagmi useSignMessage stays on external wallets: SIWE sign-in, admin and the wallet prompt', () => {

@@ -11,9 +11,21 @@
 // Signing (unchanged from the Magic signer): EIP-191 `personal_sign` over the 32-byte SafeOp hash, then
 // `buildSafeOpEnvelope` prepends validAfter || validUntil and bumps v by 4, the Safe `eth_sign` envelope.
 
-import type { Address, Hex } from 'viem';
+import { hashMessage, recoverAddress, type Address, type Hex } from 'viem';
 
-import { buildSafeOpEnvelope } from './aa-signature';
+import { buildSafeOpEnvelope, normalizeEcdsaV } from './aa-signature';
+import { assertExchangeRelease } from './exchange-release-record';
+import type { SafeSupport } from './exchange-safe-support';
+import {
+  orderHash,
+  orderTypedDataJson,
+  recoverStrict,
+  safeMessageHash,
+  sameAddress,
+  splitSignature,
+  validateOrderFields,
+  type OrderFields,
+} from './exchange-order';
 
 export type Eip1193Provider = {
   request(args: { method: string; params?: unknown[] }): Promise<unknown>;
@@ -176,4 +188,134 @@ export async function signSafeOpHash(args: {
     throw new Error(`signSafeOpHash: the wallet returned a non-hex signature: ${typeof raw}`);
   }
   return buildSafeOpEnvelope({ rawSignature: raw as Hex, validAfter: args.validAfter, validUntil: args.validUntil });
+}
+
+/// An order signing request refused before or after the wallet was asked. `code` is stable for tests and copy.
+export type OrderSigningRefusal =
+  | 'maker_not_safe'
+  | 'safe_unsupported'
+  | 'safe_unchecked'
+  | 'registration_mismatch'
+  | 'wallet_chain_mismatch'
+  | 'bad_signature'
+  | 'order_signer_unread';
+
+export class OrderSigningRefused extends Error {
+  readonly code: OrderSigningRefusal;
+  constructor(code: OrderSigningRefusal, message: string) {
+    super(message);
+    this.name = 'OrderSigningRefused';
+    this.code = code;
+  }
+}
+
+/// The `orderSigner(safe)` read on chain, as the caller got it. No RPC runs in this module.
+export type OrderSignerRead = { ok: true; value: Address } | { ok: false };
+
+/// Decides the signing form (plan §8.1, registered form): registered only when `orderSigner(safe)` equals the embedded
+/// EOA; any other value (none, revoked, another key) signs the Safe way, which stays valid. A failed read is a retry,
+/// never a guess.
+export function orderFormFor(args: { read: OrderSignerRead; magicEoa: Address }): 'safe' | 'registered' {
+  if (!args.read.ok) {
+    throw new OrderSigningRefused('order_signer_unread', "Couldn't check your fast-signing setting. Please try again.");
+  }
+  const zero = /^0x0{40}$/i.test(args.read.value);
+  return !zero && sameAddress(args.read.value, args.magicEoa) ? 'registered' : 'safe';
+}
+
+/// Signs one order with the account's embedded wallet. Takes typed fields, never a hash: the hash is computed here
+/// from fields the confirm sheet showed, so this cannot be handed a SafeOp hash to sign (plan §8.1).
+///
+/// `chainId` and `exchange` are what the caller believes it is signing for; both must equal the one release record
+/// (no record, no signing), and the wallet's own eth_chainId must equal the record's chain. `support` is the result of
+/// `precheckEmailSafe` for this Safe on this chain and must be `supported`. For form 'registered', `registeredSigner`
+/// is the `orderSigner(safe)` value read on chain and must equal the embedded EOA.
+export async function signOrderForSafe(args: {
+  order: OrderFields;
+  safe: Address;
+  magicEoa: Address;
+  chainId: number;
+  exchange: Address;
+  support: SafeSupport;
+  form: 'safe' | 'registered';
+  registeredSigner?: Address;
+}): Promise<Hex> {
+  if (typeof window === 'undefined') {
+    throw new Error('signOrderForSafe() must only run in the browser.');
+  }
+  const generation = signInGeneration;
+  // Everything that can be refused without a wallet is refused first.
+  validateOrderFields(args.order);
+  const release = assertExchangeRelease({ chainId: args.chainId, exchange: args.exchange });
+  if (!sameAddress(args.order.maker, args.safe)) {
+    throw new OrderSigningRefused('maker_not_safe', "This order isn't for your account's wallet, so it was not signed.");
+  }
+  const support = args.support;
+  if (!support || support.status !== 'supported' || !sameAddress(support.safe, args.safe) || support.chainId !== release.chainId) {
+    throw new OrderSigningRefused(
+      support && support.status === 'unsupported' ? 'safe_unsupported' : 'safe_unchecked',
+      support && support.status === 'unsupported'
+        ? "Your account's wallet can't trade on order books."
+        : "Your account's wallet hasn't been checked yet. Please try again.",
+    );
+  }
+  if (args.form !== 'safe' && args.form !== 'registered') {
+    throw new OrderSigningRefused('registration_mismatch', 'Unknown signing form.');
+  }
+
+  const signer = await readySigner();
+  if (signInGeneration !== generation) throw new EmbeddedSignerCancelled();
+  if (signer.address.toLowerCase() !== args.magicEoa.toLowerCase()) throw new EmbeddedSignerMismatch();
+  if (
+    args.form === 'registered' &&
+    !(typeof args.registeredSigner === 'string' && sameAddress(args.registeredSigner, signer.address))
+  ) {
+    throw new OrderSigningRefused('registration_mismatch', "Fast signing isn't set up for this wallet, so the order was not signed.");
+  }
+
+  // The wallet must be on the record's chain: its own answer, not the caller's.
+  const walletChain = await signer.provider.request({ method: 'eth_chainId' });
+  if (signInGeneration !== generation) throw new EmbeddedSignerCancelled();
+  if (typeof walletChain !== 'string' || !/^0x[0-9a-fA-F]+$/.test(walletChain) || Number(BigInt(walletChain)) !== release.chainId) {
+    throw new OrderSigningRefused('wallet_chain_mismatch', 'Your wallet is on a different network. Switch network and try again.');
+  }
+
+  const domain = { chainId: release.chainId, exchange: release.address };
+  const hash = orderHash(args.order, domain);
+
+  if (args.form === 'registered') {
+    const raw = await signer.provider.request({
+      method: 'eth_signTypedData_v4',
+      params: [signer.address.toLowerCase(), orderTypedDataJson(args.order, domain)],
+    });
+    if (signInGeneration !== generation) throw new EmbeddedSignerCancelled();
+    const parts = splitSignature(raw);
+    if (!parts) throw new OrderSigningRefused('bad_signature', 'The wallet returned an unusable signature.');
+    const canonical = `0x${parts.r.slice(2)}${parts.s.slice(2)}${normalizeEcdsaV(parts.v).toString(16)}`.toLowerCase() as Hex;
+    const who = await recoverStrict(hash, canonical);
+    if (!who || !sameAddress(who, signer.address)) {
+      throw new OrderSigningRefused('bad_signature', 'The wallet returned a signature that is not from your account.');
+    }
+    return canonical;
+  }
+
+  const safeHash = safeMessageHash(hash, { chainId: release.chainId, safe: args.safe });
+  const raw = await signer.provider.request({
+    method: 'personal_sign',
+    params: [safeHash, signer.address.toLowerCase()],
+  });
+  if (signInGeneration !== generation) throw new EmbeddedSignerCancelled();
+  const parts = splitSignature(raw);
+  if (!parts) throw new OrderSigningRefused('bad_signature', 'The wallet returned an unusable signature.');
+  const v = normalizeEcdsaV(parts.v);
+  let who: Address;
+  try {
+    who = await recoverAddress({ hash: hashMessage({ raw: safeHash }), signature: { r: parts.r, s: parts.s, v: BigInt(v) } });
+  } catch {
+    throw new OrderSigningRefused('bad_signature', 'The wallet returned an unusable signature.');
+  }
+  if (!sameAddress(who, signer.address)) {
+    throw new OrderSigningRefused('bad_signature', 'The wallet returned a signature that is not from your account.');
+  }
+  return `0x${parts.r.slice(2)}${parts.s.slice(2)}${(v + 4).toString(16)}`.toLowerCase() as Hex;
 }
