@@ -13,6 +13,7 @@ import { Mascot } from '@/components/Mascot';
 import { PRIVY_APP_ID } from '@/components/PrivyAuth';
 import { formatLockoutRemaining, type TotpRequiredState } from '@/components/signup/TotpStep';
 import { ROUNDS_ADDRESS } from '@/lib/contract';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 import { useMarkets } from '@/lib/hooks';
 import { CIRCLE_FAUCET_URL, FAUCET_NETWORK } from '@/lib/list-states';
 import { openPools } from '@/lib/pool-display';
@@ -474,7 +475,7 @@ function BrandPanel() {
         seconds.
       </div>
       <div style={{ fontSize: 16, lineHeight: 1.5, marginTop: 12, opacity: 0.78, maxWidth: 300 }}>
-        {ROUNDS_ADDRESS ? '15-minute BTC rounds and YES/NO pools, settled on-chain.' : 'YES/NO pools, settled on-chain. 15-minute BTC rounds are coming.'}
+        {ROUNDS_PAUSED ? 'YES/NO pools, settled on-chain.' : ROUNDS_ADDRESS ? '15-minute BTC rounds and YES/NO pools, settled on-chain.' : 'YES/NO pools, settled on-chain. 15-minute BTC rounds are coming.'}
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 32 }}>
         {perk('M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z', 'No seed phrase', 'Your email is your account.')}

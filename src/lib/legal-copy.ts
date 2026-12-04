@@ -60,7 +60,7 @@ export const LEGAL_DOCS: Readonly<Record<LegalTab, LegalDoc>> = {
     sections: [
       {
         h: 'What Mako Market is',
-        p: 'A prediction market. You bet test USDC on YES or NO in a pool: a question about a football match, a basketball game, a price, or a house question that Mako Market sets. Rounds are coming and are not live yet.',
+        p: 'A prediction market. You bet test USDC on YES or NO in a pool: a question about a football match, a basketball game, a price, or a house question that Mako Market sets. Rounds is paused: no new rounds open, and rounds already open still settle and pay out.',
       },
       {
         h: 'Your account',

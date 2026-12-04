@@ -25,7 +25,6 @@ const GROUPS: readonly { key: NewsGroup; desk: string; mob: string }[] = [
   { key: 'today', desk: 'EARLIER TODAY', mob: 'Earlier today' },
   { key: 'earlier', desk: 'EARLIER', mob: 'Earlier' },
 ];
-const ARROW = 'M7.5 16.5l9-9M9.5 7.5h7v7';
 
 const catTitle = (c: Cat) => (c === 'ALL' ? 'All' : c === 'NBA' ? 'NBA' : c[0] + c.slice(1).toLowerCase());
 const stories = (n: number) => (n === 1 ? '1 story' : `${n} stories`);
@@ -74,14 +73,6 @@ export function NewsClient() {
         <NewsMobile {...view} />
       </div>
     </>
-  );
-}
-
-function Svg({ d, size }: { d: string; size: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={d} />
-    </svg>
   );
 }
 
@@ -144,16 +135,6 @@ function NewsDesktop(v: View) {
               </span>
             </div>
             <Title item={v.lead.item} stretch style={{ ...display, fontSize: 40, lineHeight: 1.05, letterSpacing: '-0.03em', textWrap: 'pretty' }} />
-          </div>
-          <div aria-label="Related round, coming soon" style={{ background: 'var(--mako-signal)', color: '#000', borderRadius: 14, padding: '24px 26px', marginTop: 20, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 16, boxShadow: 'var(--edge)' }}>
-            <span style={{ ...mono, fontSize: 12, fontWeight: 700 }}>RELATED ROUND</span>
-            <span style={{ ...display, fontSize: 28, lineHeight: 1.1, letterSpacing: '-0.02em' }}>Rounds open soon</span>
-            <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', ...mono, fontSize: 14, fontWeight: 700 }}>
-              <span>NOT LIVE YET</span>
-              <span aria-disabled="true" style={{ height: 44, display: 'flex', alignItems: 'center', padding: '0 20px', borderRadius: 9999, background: '#000', color: '#EBE5D9', ...display, fontSize: 16, boxShadow: 'var(--edge)', opacity: 0.55 }}>
-                Coming soon
-              </span>
-            </span>
           </div>
         </div>
       )}
@@ -298,16 +279,6 @@ function MobileLead({ s }: { s: Story }) {
       ) : (
         <div style={card}>{inner}</div>
       )}
-      <div aria-label="Related round, coming soon" style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 16, borderRadius: 22, background: 'var(--mako-signal)', color: '#000', boxShadow: 'var(--edge)', padding: '14px 10px 14px 16px' }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 12, fontWeight: 700, opacity: 0.7 }}>Related round</div>
-          <div style={{ fontSize: 15, fontWeight: 800, marginTop: 2 }}>Rounds open soon</div>
-          <div style={{ fontSize: 13, fontWeight: 600, opacity: 0.75, marginTop: 2 }}>Coming soon</div>
-        </div>
-        <span aria-hidden="true" style={{ flex: 'none', width: 40, height: 40, borderRadius: 9999, background: '#000', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0.35 }}>
-          <Svg d={ARROW} size={16} />
-        </span>
-      </div>
     </div>
   );
 }

@@ -5,6 +5,7 @@
 //  - Reminders need notifications, which are not built yet: "Remind me" shows as coming soon.
 
 import type { MascotMotion, MascotPose } from '@/components/Mascot';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 
 export type ListKind = 'rounds' | 'pools' | 'me';
 
@@ -42,8 +43,9 @@ const EMPTY: Record<ListKind, ListStateCopy> = {
     body: 'Pools open when a creator makes one.',
     pose: '16-search-magnifying-glass',
     motion: 'pan',
-    primary: { label: 'Go to Rounds', href: '/rounds' },
-    secondary: { label: 'Create pool market', href: '/pools/new' },
+    // While Rounds is paused nothing points people at it (owner 2026-12-04).
+    primary: ROUNDS_PAUSED ? { label: 'Create pool market', href: '/pools/new' } : { label: 'Go to Rounds', href: '/rounds' },
+    secondary: ROUNDS_PAUSED ? { label: 'Go home', href: '/' } : { label: 'Create pool market', href: '/pools/new' },
   },
   me: {
     title: 'No bets yet',
@@ -51,7 +53,7 @@ const EMPTY: Record<ListKind, ListStateCopy> = {
     pose: '12-faucet',
     motion: 'bob',
     primary: { label: 'Get test USDC', href: CIRCLE_FAUCET_URL, external: true },
-    secondary: { label: 'Go to Rounds', href: '/rounds' },
+    secondary: ROUNDS_PAUSED ? { label: 'Browse pools', href: '/pools' } : { label: 'Go to Rounds', href: '/rounds' },
   },
 };
 

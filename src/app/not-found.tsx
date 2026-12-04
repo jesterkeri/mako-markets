@@ -55,11 +55,11 @@ export default function NotFound() {
                 The link is old or mistyped, or the round or pool it points to never existed. Nothing was bet here, so your balance is where you left it.
               </p>
               <div style={{ display: 'flex', gap: 10, marginTop: 24 }}>
-                <Link href="/rounds" className="mk-press97" style={{ ...deskButton, background: '#FACC15', color: '#000', boxShadow: '0 0 0 2px #111' }}>
-                  Go to Rounds →
+                <Link href="/pools" className="mk-press97" style={{ ...deskButton, background: '#FACC15', color: '#000', boxShadow: '0 0 0 2px #111' }}>
+                  Browse Pools →
                 </Link>
-                <Link href="/pools" className="mk-press97" style={{ ...deskButton, background: 'transparent', color: '#111', boxShadow: 'inset 0 0 0 2px #111' }}>
-                  Browse Pools
+                <Link href="/me" className="mk-press97" style={{ ...deskButton, background: 'transparent', color: '#111', boxShadow: 'inset 0 0 0 2px #111' }}>
+                  Go to Me
                 </Link>
               </div>
             </div>
@@ -98,11 +98,11 @@ export default function NotFound() {
             </p>
             <div style={{ marginTop: 16 }}>
               <Link
-                href="/rounds"
+                href="/pools"
                 className="m3-press"
                 style={{ height: 56, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 24px', borderRadius: 9999, background: 'var(--mako-signal)', color: '#000', boxShadow: 'var(--edge)', fontSize: 16, fontWeight: 800, textDecoration: 'none' }}
               >
-                Go to Rounds
+                Browse pools
               </Link>
             </div>
           </div>

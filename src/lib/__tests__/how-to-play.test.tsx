@@ -21,6 +21,7 @@ vi.mock('next/navigation', () => ({
 
 import { HowToPlay } from '@/components/shell/HowToPlay';
 import { SPONSOR_CAP_PER_USER_PER_DAY } from '@/lib/aa-constants';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 import { CIRCLE_FAUCET_URL } from '@/lib/list-states';
 import { tabBarHidden, TOUR_STEPS, tourHref, tourLabelDesktop, tourLabelMobile, tourStepFromParam, useTourStep } from '@/lib/tour';
 
@@ -148,11 +149,13 @@ describe('moving through the tour', () => {
 describe('the copy is true today', () => {
   const all = TOUR_STEPS.flatMap((s) => [s.title, s.body, s.bodyMobile, ...(s.facts ?? []).flat()]);
 
-  it('rounds are live (since 2026-10-12), so no step calls them coming soon', () => {
+  it('rounds were live from 2026-10-12 and are paused since 2026-12-04: the tour says so and never calls them coming soon', () => {
     const rounds = TOUR_STEPS[1];
-    expect(rounds.facts).toContainEqual(['STATUS', 'LIVE']);
+    expect(rounds.facts).toContainEqual(['STATUS', ROUNDS_PAUSED ? 'PAUSED' : 'LIVE']);
     for (const s of TOUR_STEPS.slice(0, 2)) for (const t of [s.body, s.bodyMobile]) expect(t).not.toMatch(/coming soon|not live/i);
-    expect(TOUR_STEPS[0].body).toMatch(/15-minute BTC rounds/);
+    // While paused the first step does not invite people to Rounds; unpaused it names them.
+    if (ROUNDS_PAUSED) expect(TOUR_STEPS[0].body).not.toMatch(/rounds/i);
+    else expect(TOUR_STEPS[0].body).toMatch(/15-minute BTC rounds/);
   });
 
   it('pools: one-sided pools refund; no promise of a refund for every unsettled pool', () => {

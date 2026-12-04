@@ -64,7 +64,7 @@ describe('legal copy makes no promise the product cannot keep', () => {
 
   it('does not describe Rounds as available', () => {
     expect(text).not.toMatch(/15-minute|every few minutes/i);
-    expect(body('terms')).toMatch(/Rounds are coming and are not live yet/);
+    expect(body('terms')).toMatch(/Rounds is paused: no new rounds open, and rounds already open still settle and pay out/);
   });
 
   it('states the pool creator fee as 2% of the whole pool, never of the smaller side', () => {
