@@ -124,13 +124,50 @@ const EXPECTED_PRIVY = [
   'src/lib/privy-server.ts: @privy-io/node PrivyClient',
 ];
 
-/// Privy's signing and sending members used in those files (the pin below), each already pinned above for its reason.
-const EXPECTED_PRIVY_MEMBERS = [
+/// Every literal naming a wallet method that signs or sends (the pin below). eth_sign_envelope is Mako's own name for
+/// a Safe signature form, not a wallet method; it is listed so a real eth_sign* method stays caught.
+const EXPECTED_RPC_METHODS = [
+  'src/app/api/aa/send/route.ts: eth_sign_envelope', // Mako's signature-form label (user-op.ts), not an RPC call
+  'src/app/dev/privy-matrix/Harness.tsx: personal_sign', // dev pages only
+  'src/lib/embedded-signer.ts: eth_signTypedData_v4', // signOrderForSafe, registered form
+  'src/lib/embedded-signer.ts: personal_sign', // signSafeOpHash and signOrderForSafe
+  'src/lib/user-op.ts: eth_sign_envelope', // Mako's signature-form label, not an RPC call
+];
+
+/// Wallet signing and sending members (and provider `.request`) in every production module, one entry per use, each
+/// with its reason (the pin below). A new use anywhere, or one more in a listed file, is a reviewed change here.
+const EXPECTED_WALLET_MEMBERS = [
   'src/app/dev/privy-matrix/Harness.tsx: .getEthereumProvider', // dev pages only
+  'src/app/dev/privy-matrix/Harness.tsx: .request', // dev pages only: the matrix personal_sign probe
   'src/app/dev/privy-matrix/Harness.tsx: { exportWallet }', // dev pages only
+  'src/app/pools/[id]/pnl/[tx]/[log]/[state]/page.tsx: .sign', // a share card's + or - sign, not a signature
+  'src/app/pools/[id]/pnl/[tx]/[log]/[state]/page.tsx: .sign',
   'src/components/PrivyAuth.tsx: .getEthereumProvider', // EmbeddedSignerBridge: hands the provider to embedded-signer.ts
   'src/components/PrivyAuth.tsx: { exportWallet }', // EmbeddedActionsProvider.exportKey: clears MFA, then exports
   'src/components/signin/PrivyEmailBridge.tsx: { signMessage }', // useSignMessage: the sign-in proof message only
+  'src/lib/embedded-signer.ts: .request', // inside signSafeOpHash and signOrderForSafe only (pinned below)
+  'src/lib/embedded-signer.ts: .request',
+  'src/lib/embedded-signer.ts: .request',
+  'src/lib/embedded-signer.ts: .request',
+  'src/lib/leaderboard/rpc-gate.ts: .request', // a viem transport wrapper around a public RPC read client
+  'src/lib/pnl-card-image.tsx: .sign', // a share card's + or - sign
+  'src/lib/pnl-card-image.tsx: .sign',
+  'src/lib/pnl-card-image.tsx: .sign',
+  'src/lib/pnl-card-image.tsx: .sign',
+  'src/lib/pnl-card-image.tsx: .sign',
+  'src/lib/pnl-card-image.tsx: .sign',
+  'src/lib/pnl-card-image.tsx: { sign }', // a share card's + or - sign (SignedText prop)
+  'src/lib/private-markets/use-create-market.ts: .request', // viem simulateContract's result (sim.request), sent by the user's own wallet
+  'src/lib/private-markets/use-pm-bet-stake.ts: .request', // viem simulateContract's result (sim.request)
+  'src/lib/private-markets/use-pm-bet-stake.ts: .request',
+  'src/lib/private-markets/use-pm-single-arg-action.ts: .request', // viem simulateContract's result (sim.request)
+  'src/lib/sentry-options.ts: .request', // Sentry's event.request, scrubbed before sending
+  'src/lib/sentry-options.ts: .request',
+  'src/lib/sentry-options.ts: .request',
+  'src/lib/sentry-options.ts: .request',
+  'src/lib/sentry-options.ts: .request',
+  'src/lib/sentry-options.ts: .request',
+  'src/lib/wallet-order-signer.ts: .signTypedData', // the wallet order signer (plan 8.2)
 ];
 
 describe('the authenticator is never removable from Mako Market [G1]', () => {
@@ -152,6 +189,15 @@ describe('the embedded wallet signs and exports only from the listed modules (it
       'src/app/dev/privy-matrix/Harness.tsx', // dev pages only
       'src/lib/embedded-signer.ts', // signSafeOpHash (Safe operations) and signOrderForSafe (orders): the two Safe signing boundaries
     ]);
+  });
+
+  it('wallet RPC methods that sign or send: only the listed ones, where listed', () => {
+    // Why (adversary on 601be17): eth_sendTransaction asked of a provider an allowed module already holds passed, as
+    // only three method names were pinned. Any literal naming such a method is listed here, so a new one fails.
+    const RPC = /^(eth_sign\w*|eth_sendTransaction|eth_sendRawTransaction|personal_\w+|wallet_(send|sign|grant)\w*)$/;
+    const seen: string[] = [];
+    for (const f of FILES) for (const v of literalValues(parse(f.text, f.path))) if (RPC.test(v)) seen.push(`${f.path}: ${v}`);
+    expect([...new Set(seen)].sort()).toEqual(EXPECTED_RPC_METHODS);
   });
 
   it('eth_sign (signs any 32 bytes): nowhere', () => {
@@ -270,15 +316,16 @@ describe('the embedded wallet signs and exports only from the listed modules (it
     expect(seen.sort()).toEqual(EXPECTED_PRIVY);
   });
 
-  it('in the modules that import Privy, its signing and sending members appear only where listed', () => {
+  it('wallet signing and sending members, and provider requests, appear only where listed', () => {
     // Why: usePrivy() and useWallets() are allowed imports, and their results sign or send with no method string
     // (adversary on b5658b3: usePrivy().sendTransaction, usePrivy().signMessage and wallet.sign(m) added to
     // PrivyAuth.tsx passed). Read from the syntax tree (member accesses and destructured names), so prose such as
     // "sign in" is not counted.
-    const MEMBERS = new Set(['sign', 'signMessage', 'signTransaction', 'sendTransaction', 'signTypedData', 'signAuthorization', 'sign7702Authorization', 'signRawHash', 'signHash', 'exportWallet', 'getEthereumProvider']);
-    const privyFiles = new Set(EXPECTED_PRIVY.map((e) => e.split(':')[0]));
+    const MEMBERS = new Set(['sign', 'signMessage', 'signTransaction', 'sendTransaction', 'signTypedData', 'signAuthorization', 'sign7702Authorization', 'signRawHash', 'signHash', 'exportWallet', 'getEthereumProvider', 'request']);
+    // Every production module, not only the Privy ones (adversary on 601be17: a helper in PrivyAuth.tsx returned the
+    // wallet and a new file called .sign on it). `.request` is counted too: it is how a provider is asked anything.
     const seen: string[] = [];
-    for (const f of FILES.filter((x) => privyFiles.has(x.path))) {
+    for (const f of FILES) {
       const sf = parse(f.text, f.path);
       const visit = (n: ts.Node) => {
         if (ts.isPropertyAccessExpression(n) && MEMBERS.has(n.name.text)) seen.push(`${f.path}: .${n.name.text}`);
@@ -291,7 +338,7 @@ describe('the embedded wallet signs and exports only from the listed modules (it
       };
       visit(sf);
     }
-    expect(seen.sort()).toEqual(EXPECTED_PRIVY_MEMBERS);
+    expect(seen.sort()).toEqual(EXPECTED_WALLET_MEMBERS);
   });
 
   it('no production module imports a test file', () => {
