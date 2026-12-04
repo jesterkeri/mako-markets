@@ -59,7 +59,10 @@ function Header({ narrow, isCreator }: { narrow: boolean; isCreator: boolean }) 
       <div>
         <h1 style={{ margin: 0, ...display, fontSize: narrow ? 40 : 56, lineHeight: 1, letterSpacing: '-0.04em' }}>Rounds</h1>
         <div style={{ fontSize: narrow ? 14 : 16, color: 'var(--dim)', marginTop: 8, maxWidth: 560 }}>
-          {V1_ASSET.name} up or down in 15 minutes. Predict before a round starts; winners split the pot, settled on chain by Chainlink prices.
+          {/* While paused the header describes the game without inviting anyone to play (owner 2026-12-04). */}
+          {ROUNDS_PAUSED
+            ? `${V1_ASSET.name} up or down in 15 minutes.`
+            : `${V1_ASSET.name} up or down in 15 minutes. Predict before a round starts; winners split the pot, settled on chain by Chainlink prices.`}
         </div>
       </div>
       {isCreator && (
