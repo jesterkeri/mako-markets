@@ -44,6 +44,10 @@ describe('adversary R26: parties dropped by the simulation cost a trace each, in
       // each simulation: the first of the first four makers still in the call ran code outside the allowlist
       const bad = new Set(makers.slice(0, 4).map((m) => m.order.maker));
       r.w.sim = (d) => {
+        // setup change (Codex R11 F2): a trace that shows no outside code for a party now ends that party's earlier
+        // sighting, and this fake shows one bad party per round. Each round therefore re-seeds the sighting of every
+        // bad party still in the call, as an earlier real simulation would have left it.
+        for (const m of makers.slice(0, 4)) if (d!.makers.some((x) => x.maker.toLowerCase() === m.order.maker)) sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)`, `sim_drop:${m.hash}:trace_outsider`, String(r.w.nowMs));
         const first = d!.makers.find((m) => bad.has(m.maker.toLowerCase() as Hex));
         return first ? { extraRan: [OUTSIDER], extraFor: first.maker } : {};
       };

@@ -114,6 +114,11 @@ approved. These are left out on purpose:
   logged ('replacement', reserved 0) then broadcast, at most once per `STRAND_WAIT_MS`. Neither transaction is believed
   to have lost until a receipt exists for that nonce: the marks stay held, nothing is reported, a late receipt for the
   original applies its real result, and a nonce passed with no receipt for it strands it as above.
+- A simulated drop that rests on state a lagging node can show wrongly (cash, shares, role, signature, a wallet's code or
+  trace) needs two sightings of the same failure for the same order within 10 minutes. A contrary look ends the earlier
+  sighting: a simulation that would not revert clears the markers of the orders in that call (and only those), a wallet
+  read as supported clears its 'lost' marker, a trace without outside code clears its 'trace_outsider' marker, and a
+  nonce read as unused restarts the strand wait.
 - A party whose check frame is missing from the simulation trace holds the match (it cannot be verified).
 - The settler needs `PRIMARY_RPC_URL` (traces); the public RPC alone is not enough for it.
 

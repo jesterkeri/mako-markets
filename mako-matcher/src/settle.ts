@@ -172,6 +172,15 @@ export class Settler {
     this.setMeta(key, String(now));
     return false;
   }
+  /// A look that contradicts an earlier failure sighting ends it (Codex MATCHER R11 F2): two failures with a clean look
+  /// between them are not a continuing defect. Only the named orders' markers go; other orders' pending first
+  /// sightings stay. `except` keeps one reason (the trace-outsider sighting is judged by a different look).
+  private clearSightings(hashes: Hex[], except?: string) {
+    for (const h of hashes) {
+      const prefix = `sim_drop:${h}:`;
+      this.d.sql.exec(`DELETE FROM meta WHERE substr(k, 1, ?) = ? AND k <> ?`, prefix.length, prefix, except ? prefix + except : '');
+    }
+  }
   private today(): string {
     return utcDay(this.d.now());
   }
@@ -400,7 +409,11 @@ export class Settler {
         const single = await getStorageAt(d.chain, r.order.maker, `0x${'0'.repeat(64)}`);
         const handler = await getStorageAt(d.chain, r.order.maker, FALLBACK_HANDLER_SLOT);
         if (classifyCode(code) !== 'contract' || !isSupportedSafe(code, single, handler)) lost.push(r);
-        else supported.add(r.order.maker);
+        else {
+          supported.add(r.order.maker);
+          // read supported now: an earlier 'lost' sighting is contradicted (the trace sighting is judged by the trace)
+          this.d.sql.exec(`DELETE FROM meta WHERE k = ?`, `sim_drop:${r.hash}:unsupported_wallet`);
+        }
       }
       if (lost.length) {
         // A node before a Safe's deployment answers no code: a wallet is lost only on a second sighting (R46). Every lost
@@ -423,6 +436,9 @@ export class Settler {
       const rev = topRevert(trace);
       if (rev) return this.onRevert(p, rev, { sent: false, data, dropped });
       this.d.sql.exec(`DELETE FROM meta WHERE k = 'insufficient_gas_streak'`); // "in a row": a clean simulation ends it
+      // The call would not revert, so no party of it is failing on this state: earlier failure sightings of these orders
+      // end here (the trace-outsider ones are judged below, by what this trace shows for each party).
+      this.clearSightings(hexes(p), 'trace_outsider');
 
       // Every frame inside each contract party's check frame ran only allowlisted code.
       const frames = checkFrames(trace, d.chain.exchange, contract.map((r) => r.order.maker));
@@ -432,6 +448,7 @@ export class Settler {
         if (!f) return this.hold(p0, 'check_frame_missing', `the trace shows no signature check for ${r.order.maker}; the match is held`, dropped);
         if (outsiders(f, r.order.maker).length > 0) bad.push(r);
       }
+      this.clearSightings(contract.filter((r) => !bad.includes(r)).map((r) => r.hash));
       if (bad.length) {
         // The wallets read supported at the latest block, so outside code in a lagging node's trace is older state: a
         // party is dropped only on a second sighting (R46), and every one this trace shows is noted at once.
@@ -563,6 +580,9 @@ export class Settler {
       return;
     }
     if ((await getNonce(d.chain, row.sender, 'latest')) > BigInt(row.nonce)) return this.strand(row, p, 'its nonce passed it with no receipt (replaced)');
+    // The nonce reads as unused now: an earlier "passed" sighting (a node that was ahead) is contradicted, so the strand
+    // wait starts over if it passes again (Codex MATCHER R11 F2, same rule as the simulation sightings).
+    this.d.sql.exec(`DELETE FROM meta WHERE k LIKE 'strand_seen:%'`);
     const known = (await getTxInput(d.chain, row.hash)) !== null;
     // Logged but not known to the node: the same signed bytes go out again (same hash, same nonce), unless they would
     // now revert for a reason the settler can see: a deadline within EXPIRY_MARGIN_S by its own clock, the exchange
