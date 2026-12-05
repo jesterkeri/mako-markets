@@ -2,9 +2,11 @@
 
 import { useQuery } from '@tanstack/react-query';
 
+import { RoundsPausedNotice } from '@/components/rounds/RoundsPausedNotice';
 import { explorerUrl } from '@/lib/chain';
 import { MAKO_ADDRESS, ROUNDS_ADDRESS } from '@/lib/contract';
 import { formatAgo, usdc2 } from '@/lib/pool-list';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 import { growthPaths, type StatsWire } from '@/lib/stats';
 import { useLiveNowSec } from '@/lib/use-live-clock';
 
@@ -122,13 +124,17 @@ function Rounds({ s, big }: { s: StatsWire; big: number }) {
     </div>
   );
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
-      {tile('Rounds played', r ? int(played) : null, r ? `${int(settled)} settled · ${int(r.refunded)} refunded${pending > 0 ? ` · ${int(pending)} in progress` : ''}` : '')}
-      {tile('Results', r ? `${int(r.up)} / ${int(r.down)}` : null, 'UP / DOWN wins')}
-      {tile('Entries', r ? int(r.entries) : null, r ? `by ${int(r.entrants)} ${r.entrants === 1 ? 'person' : 'people'}` : '')}
-      {tile('Staked on rounds', r ? usdc(r.volume) : null, r ? `${int(r.claims)} ${r.claims === 1 ? 'claim' : 'claims'} paid ${usdc(r.claimed)} USDC` : '')}
-      {r && r.refunded > 0 ? tile('Refunded', int(r.refunded), refundNote) : null}
-    </div>
+    <>
+      {/* Past rounds stay counted; the section says Rounds is paused (adversary on 58d6a9a). */}
+      {ROUNDS_PAUSED && <RoundsPausedNotice />}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
+        {tile('Rounds played', r ? int(played) : null, r ? `${int(settled)} settled · ${int(r.refunded)} refunded${pending > 0 ? ` · ${int(pending)} in progress` : ''}` : '')}
+        {tile('Results', r ? `${int(r.up)} / ${int(r.down)}` : null, 'UP / DOWN wins')}
+        {tile('Entries', r ? int(r.entries) : null, r ? `by ${int(r.entrants)} ${r.entrants === 1 ? 'person' : 'people'}` : '')}
+        {tile('Staked on rounds', r ? usdc(r.volume) : null, r ? `${int(r.claims)} ${r.claims === 1 ? 'claim' : 'claims'} paid ${usdc(r.claimed)} USDC` : '')}
+        {r && r.refunded > 0 ? tile('Refunded', int(r.refunded), refundNote) : null}
+      </div>
+    </>
   );
 }
 

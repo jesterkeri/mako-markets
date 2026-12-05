@@ -21,6 +21,7 @@ export function ChartPage({
   pair,
   timeframes,
   initialTimeframe,
+  notice,
 }: {
   backHref: string;
   backLabel: string;
@@ -29,6 +30,8 @@ export function ChartPage({
   pair: string;
   timeframes?: readonly Timeframe[];
   initialTimeframe?: Timeframe;
+  /// Shown under the header (the Rounds pause notice on a round's chart).
+  notice?: React.ReactNode;
 }) {
   return (
     <div className={`mk-desk-frame ${styles.page}`}>
@@ -40,6 +43,7 @@ export function ChartPage({
           <h1 className={styles.title} style={{ margin: 0, ...display, lineHeight: 1.15, letterSpacing: '-0.02em', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</h1>
         )}
       </div>
+      {notice}
       <div style={{ flex: 1, minHeight: 0 }}>
         <MarketChart oracleSymbol={symbol} assetClass="CRYPTO" pair={pair} timeframes={timeframes} initialTimeframe={initialTimeframe} page />
       </div>
