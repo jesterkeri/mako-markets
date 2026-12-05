@@ -80,8 +80,11 @@ export function applyOutcome(sql: SqlStorage, o: Outcome, alert: Alert, now: num
   for (const c of o.reconcile ?? []) {
     const ord = getOrder(sql, c.hash);
     if (!ord) continue;
+    // Read where the Overfill was seen: above the book, the book was behind and moves to it; equal, the match passed the
+    // book's own remainder (a matcher error) and the order goes; below, the read came from a node behind the book, so it
+    // proves nothing and the order stays (Codex MATCHER R12 F1).
     if (BigInt(c.filled) > ord.filled) applyFill(sql, c.hash, BigInt(c.filled) - ord.filled, now);
-    else deleteByHash(sql, c.hash);
+    else if (BigInt(c.filled) === ord.filled) deleteByHash(sql, c.hash);
   }
   for (const d of o.dropped ?? []) {
     const ord = getOrder(sql, d.hash);

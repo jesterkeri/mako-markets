@@ -122,14 +122,15 @@ export interface ReadResult {
 }
 
 /// Many reads in ONE eth_call through Multicall3. Each may fail on its own and is reported, never dropped.
-export async function multicall(c: ChainCtx, reads: Read[]): Promise<ReadResult[]> {
+/// `block`: 'latest', or a block number in hex to read the state at that exact block (a node without it errors).
+export async function multicall(c: ChainCtx, reads: Read[], block = 'latest'): Promise<ReadResult[]> {
   const data = encodeFunctionData({
     abi: AGGREGATE3_ABI,
     functionName: 'aggregate3',
     // Lowercase: viem refuses a mixed-case address whose checksum is off; lowercase has none to fail.
     args: [reads.map((r) => ({ target: r.target.toLowerCase() as Hex, allowFailure: true, callData: r.data }))],
   });
-  const v = await must(c, 'eth_call', [{ to: MULTICALL3, data }, 'latest']);
+  const v = await must(c, 'eth_call', [{ to: MULTICALL3, data }, block]);
   if (typeof v !== 'string' || !HEX.test(v)) throw new ChainError('bad_response', 'eth_call');
   try {
     const out = decodeFunctionResult({ abi: AGGREGATE3_ABI, functionName: 'aggregate3', data: v as Hex });
@@ -142,11 +143,11 @@ export async function multicall(c: ChainCtx, reads: Read[]): Promise<ReadResult[
 
 /// Each order's on-chain state (filled, cancelled), in multicalls of at most `chunk` reads. Throws if any read fails:
 /// a caller must not act on a guessed state.
-export async function readOrderStates(c: ChainCtx, hashes: Hex[], chunk: number): Promise<Map<Hex, { filled: bigint; cancelled: boolean }>> {
+export async function readOrderStates(c: ChainCtx, hashes: Hex[], chunk: number, block = 'latest'): Promise<Map<Hex, { filled: bigint; cancelled: boolean }>> {
   const out = new Map<Hex, { filled: bigint; cancelled: boolean }>();
   for (let i = 0; i < hashes.length; i += chunk) {
     const part = hashes.slice(i, i + chunk);
-    const res = await multicall(c, part.map((h) => ({ target: c.exchange, data: encodeCall('orders', [h]) })));
+    const res = await multicall(c, part.map((h) => ({ target: c.exchange, data: encodeCall('orders', [h]) })), block);
     if (res.some((r) => !r.success)) throw new ChainError('rpc_error', 'multicall');
     part.forEach((h, j) => {
       let ord: readonly [bigint, boolean];
@@ -349,9 +350,10 @@ export async function estimateGas(c: ChainCtx, from: Hex, data: Hex, block?: big
   throw new ChainError(r.kind, 'eth_estimateGas');
 }
 
-/// debug_traceCall with the call tracer at `latest`. Null when the node cannot give one (the caller holds).
-export async function traceCall(c: ChainCtx, from: Hex, data: Hex): Promise<unknown | null> {
-  const r = await rpc(c.net, c.rpcUrl, 'debug_traceCall', [{ from, to: c.exchange, data }, 'latest', { tracer: 'callTracer' }]);
+/// debug_traceCall with the call tracer at `block` ('latest' or a hex block number). Null when the node cannot give
+/// one (the caller holds).
+export async function traceCall(c: ChainCtx, from: Hex, data: Hex, block = 'latest'): Promise<unknown | null> {
+  const r = await rpc(c.net, c.rpcUrl, 'debug_traceCall', [{ from, to: c.exchange, data }, block, { tracer: 'callTracer' }]);
   return r.ok ? r.result : null;
 }
 

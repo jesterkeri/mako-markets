@@ -130,7 +130,7 @@ describe('the market applies a reconcile', () => {
     expect((await book()).find((x) => x.hash === ASK.hash)).toEqual({ hash: ASK.hash, filled: '30000000' });
   });
 
-  it('a book already at (or past) the chain fill had a real matcher error: the order is dropped', async () => {
+  it('a book already at the chain fill had a real matcher error: the order is dropped (below it: kept, see r12-overfill-freshness)', async () => {
     expect((await outcome(1, [{ hash: ASK.hash, filled: '30000000' }])).status).toBe(200);
     expect((await outcome(2, [{ hash: ASK.hash, filled: '30000000' }])).status).toBe(200);
     expect((await book()).map((x) => x.hash)).not.toContain(ASK.hash);

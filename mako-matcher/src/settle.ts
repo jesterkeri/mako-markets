@@ -23,6 +23,7 @@ import {
   readIsOperator,
   readMakerNonce,
   readOrderStates,
+  blockNumber,
   readPaused,
   traceCall,
   traceTransaction,
@@ -405,7 +406,12 @@ export class Settler {
       const contract = await this.contractParties(p);
       const lost: Rec[] = [];
       for (const r of contract) {
-        if (supported.has(r.order.maker)) continue; // read once a tick: a rebuild does not read the same wallet again
+        if (supported.has(r.order.maker)) {
+          // read once a tick: a rebuild does not read the same wallet again, but every order of a wallet read supported
+          // has its earlier 'lost' sighting contradicted, not only the first (Codex MATCHER R12 F2)
+          this.d.sql.exec(`DELETE FROM meta WHERE k = ?`, `sim_drop:${r.hash}:unsupported_wallet`);
+          continue;
+        }
         const code = await getCode(d.chain, r.order.maker);
         const single = await getStorageAt(d.chain, r.order.maker, `0x${'0'.repeat(64)}`);
         const handler = await getStorageAt(d.chain, r.order.maker, FALLBACK_HANDLER_SLOT);
@@ -435,7 +441,7 @@ export class Settler {
       const trace = parseTrace(await traceCall(d.chain, sender, data));
       if (!trace) return this.hold(p0, 'simulation_unavailable', 'no call trace could be read for the simulation; the match is held', dropped);
       const rev = topRevert(trace);
-      if (rev) return this.onRevert(p, rev, { sent: false, data, dropped });
+      if (rev) return this.onRevert(p, rev, { sent: false, data, dropped, from: sender });
       this.d.sql.exec(`DELETE FROM meta WHERE k = 'insufficient_gas_streak'`); // "in a row": a clean simulation ends it
       // The call would not revert, so no party of it is failing on this state: earlier failure sightings of these orders
       // end here (the trace-outsider ones are judged below, by what this trace shows for each party).
@@ -686,7 +692,7 @@ export class Settler {
       return this.finish(p, { stopMarket: 'a sent transaction reverted and its trace could not be read', dropped });
     }
     const rev = topRevert(trace) ?? { name: null, args: [], outOfGas: false };
-    return this.onRevert(p, rev, { sent: true, data: tx.input, dropped, trace });
+    return this.onRevert(p, rev, { sent: true, data: tx.input, dropped, trace, from: tx.from, block: r.blockNumber });
   }
 
   // ------------------------------------------------------------------ the revert table (plan 6.2)
@@ -715,7 +721,19 @@ export class Settler {
     return true;
   }
 
-  private async onRevert(p: WireProposal, rev: RevertInfo, ctx: { sent: boolean; data: Hex; dropped: { hash: Hex; reason: string }[]; trace?: CallFrame }) {
+  /// A block at which the call reverts `Overfill(hash)`: the receipt's block for a sent call, else the head block, where
+  /// the simulation is run again pinned to it. Null when neither can be shown (the order is kept and the match goes back).
+  private async overfillBlock(hash: Hex, ctx: { sent: boolean; data: Hex; from?: Hex; block?: bigint | null }): Promise<bigint | null> {
+    if (ctx.sent) return ctx.block ?? null;
+    if (!ctx.from) return null;
+    const head = await blockNumber(this.d.chain);
+    const t = parseTrace(await traceCall(this.d.chain, ctx.from, ctx.data, `0x${head.toString(16)}`));
+    const r = t ? topRevert(t) : null;
+    const a0 = r?.args[0];
+    return r?.name === 'Overfill' && typeof a0 === 'string' && a0.toLowerCase() === hash ? head : null;
+  }
+
+  private async onRevert(p: WireProposal, rev: RevertInfo, ctx: { sent: boolean; data: Hex; dropped: { hash: Hex; reason: string }[]; trace?: CallFrame; from?: Hex; block?: bigint | null }) {
     const dropped = [...ctx.dropped];
     const refusedMakers: Hex[] = [];
     // The order hash of the named bytes32 errors; anything else (a Panic's uint256, no argument) is no hash, and the
@@ -797,9 +815,14 @@ export class Settler {
           this.d.alert('match_order_dropped', `${name} ${hash ?? '(no hash)'}: a matcher error; the order is dropped`);
           return done();
         }
+        // The fill is read at a block where this Overfill is seen: a sent revert's own block, or a block the simulation is
+        // run again at, pinned. There the revert means the match asked for more than the fill read leaves, so a fill equal
+        // to the market's book shows the book's own remainder was passed (a matcher error), whatever block it is; a read
+        // from a node behind the book shows less than the book, which the market keeps (Codex MATCHER R12 F1).
+        const at = await this.overfillBlock(hash, ctx).catch(() => null);
         let c: { filled: bigint; cancelled: boolean } | undefined;
         try {
-          c = (await readOrderStates(this.d.chain, [hash], 1)).get(hash);
+          c = at === null ? undefined : (await readOrderStates(this.d.chain, [hash], 1, `0x${at.toString(16)}`)).get(hash);
         } catch {
           c = undefined;
         }
