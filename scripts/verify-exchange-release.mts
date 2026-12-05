@@ -4,7 +4,7 @@
 // Proves every reviewed order-book exchange record in src/lib/exchange-release-record.ts against the chain itself
 // (OFFCHAIN_MATCHING_PLAN §8.1), the way verify-mako-release.mts does for the pools contract. Read-only: no key, no
 // transaction, the RPC URL is never printed. For each record it checks eth_chainId, the deploy receipt (status,
-// contractAddress, blockNumber) and keccak256(eth_getCode). With NO record (today: the exchange is not deployed) it
+// contractAddress, blockNumber) and keccak256(eth_getCode). With NO record it
 // says so and exits 0 without any network call: every order-signing path refuses until a record exists.
 // RPC: MONAD_RPC_URL if set in the shell, else the chain default (src/lib/chain.ts).
 // ----------------------------------------------------------------------------

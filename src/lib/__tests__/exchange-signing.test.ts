@@ -113,19 +113,36 @@ afterEach(() => {
 });
 
 describe('the committed release record', () => {
-  it('has no record for any chain until the exchange is deployed, so signing refuses', async () => {
-    expect(EXCHANGE_RELEASES).toEqual([]);
+  it('holds exactly the reviewed testnet deployment, so signing refuses any other exchange or chain', async () => {
+    expect(EXCHANGE_RELEASES).toEqual([
+      {
+        chainId: 10143,
+        address: '0x21e78f7709dB3cC65D241E9Bd1B726Ca7edE6F59',
+        deployBlock: 85569678,
+        deployTx: '0x3761678d64d2b2106e6e8c67f4c95af851332912fa00e421fd1ca02238a21314',
+        sourceCommit: 'mako-contracts 3ca02b0 (feat/deploy-exchange-v1)',
+        runtimeCodeHash: '0x4d4dbd1b48382d32d6d31abb7700fdd783ca5196bd872ea297fbb1d34fe15d6d',
+      },
+    ]);
     setExchangeReleasesForTest(null);
-    expect(() => assertExchangeRelease({ chainId: 10143, exchange: EXCHANGE })).toThrow(ExchangeReleaseError);
-    try {
-      assertExchangeRelease({ chainId: 10143, exchange: EXCHANGE });
-    } catch (e) {
-      expect((e as ExchangeReleaseError).code).toBe('no_record');
-    }
+    const deployed = EXCHANGE_RELEASES[0].address;
+    expect(assertExchangeRelease({ chainId: 10143, exchange: deployed.toLowerCase() })).toBe(EXCHANGE_RELEASES[0]);
+    const code = (f: () => unknown) => {
+      try {
+        f();
+      } catch (e) {
+        return (e as ExchangeReleaseError).code;
+      }
+      return 'no error';
+    };
+    expect(code(() => assertExchangeRelease({ chainId: 1, exchange: deployed }))).toBe('wrong_chain');
+    expect(EXCHANGE).not.toBe(deployed);
+    expect(code(() => assertExchangeRelease({ chainId: 10143, exchange: EXCHANGE }))).toBe('wrong_exchange');
+    // The vectors' exchange is not the deployed one, so a real build refuses to sign for it before any wallet call.
     const { args, keyName } = base('safeTakerBuy');
     const p = wallet(keyName);
     registerEmbeddedSigner(args.magicEoa, p);
-    await expect(signOrderForSafe({ ...args, form: 'safe' })).rejects.toMatchObject({ code: 'no_record' });
+    await expect(signOrderForSafe({ ...args, form: 'safe' })).rejects.toMatchObject({ code: 'wrong_exchange' });
     expect(p.calls).toEqual([]);
   });
 
@@ -299,7 +316,7 @@ describe('signOrderForSafe, registered form', () => {
     await expect(signOrderForSafe(reg)).rejects.toBeInstanceOf(EmbeddedSignerCancelled);
     registerEmbeddedSigner(V.keys.safeOwnerStranger.address as Address, wallet('safeOwnerStranger'));
     await expect(signOrderForSafe(reg)).rejects.toBeInstanceOf(EmbeddedSignerMismatch);
-    setExchangeReleasesForTest(null);
+    setExchangeReleasesForTest([]);
     await expect(signOrderForSafe(reg)).rejects.toMatchObject({ code: 'no_record' });
   });
 
@@ -422,7 +439,7 @@ describe('signOrderForWallet', () => {
     await expect(signOrderForWallet(mk({ account: undefined }))).rejects.toMatchObject({ code: 'not_connected' });
     await expect(signOrderForWallet(mk({ account: V.keys.eoaMaker1.address as Address }))).rejects.toMatchObject({ code: 'maker_not_wallet' });
     await expect(signOrderForWallet(mk({ order: { ...order, price: 0 } }))).rejects.toThrow(/not valid/);
-    setExchangeReleasesForTest(null);
+    setExchangeReleasesForTest([]);
     await expect(signOrderForWallet(mk())).rejects.toMatchObject({ code: 'no_record' });
     expect(typed).toEqual([]);
   });

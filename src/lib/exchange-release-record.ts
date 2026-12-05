@@ -3,9 +3,9 @@
 // list before it asks any wallet for a signature. The record, not a literal and not an environment variable, decides
 // the chain.
 //
-// The exchange (MakoOutcomeExchangeV1) is NOT deployed yet, so this list is EMPTY and every signing path refuses with
-// `no_record`. Adding an entry is a reviewed code change written after the deployment, and `pnpm
-// verify:exchange-release` then checks `chainId`, `deployTx`, `deployBlock` and `runtimeCodeHash` against the chain.
+// Each entry is a reviewed code change written after the deployment; `pnpm verify:exchange-release` checks its
+// `chainId`, `deployTx`, `deployBlock` and `runtimeCodeHash` against the chain. With no entry for a chain, every
+// signing path refuses.
 // Imports nothing, so the signing modules and the verify script can all read it.
 
 export type ExchangeRelease = {
@@ -17,7 +17,18 @@ export type ExchangeRelease = {
   runtimeCodeHash: `0x${string}`; // keccak256 of eth_getCode(address)
 };
 
-export const EXCHANGE_RELEASES: readonly ExchangeRelease[] = [];
+export const EXCHANGE_RELEASES: readonly ExchangeRelease[] = [
+  // Monad testnet, 2026-12-05 (owner's go). Admin, resolver and TREASURY = 0x2760a44a6b3c7147F4179672D07adcB6c0f214D7,
+  // a fresh testnet-only key; no operator enabled. Proven by mako-contracts DeployExchangeV1.verifyDeployment.
+  {
+    chainId: 10143,
+    address: '0x21e78f7709dB3cC65D241E9Bd1B726Ca7edE6F59',
+    deployBlock: 85569678,
+    deployTx: '0x3761678d64d2b2106e6e8c67f4c95af851332912fa00e421fd1ca02238a21314',
+    sourceCommit: 'mako-contracts 3ca02b0 (feat/deploy-exchange-v1)',
+    runtimeCodeHash: '0x4d4dbd1b48382d32d6d31abb7700fdd783ca5196bd872ea297fbb1d34fe15d6d',
+  },
+];
 
 /// Test seam: vitest injects a record for chain 10143 here. It refuses to run outside a test process, so no build can
 /// swap its own record in; the committed list above is the only list a real build reads.
@@ -39,7 +50,7 @@ export class ExchangeReleaseError extends Error {
 }
 
 /// The one release the app was built for. Throws unless `chainId` and `exchange` equal an entry exactly. No record at
-/// all (today's state) refuses; so does a record for another chain, or another address on the right chain.
+/// all refuses; so does a record for another chain, or another address on the right chain.
 export function assertExchangeRelease(args: { chainId: unknown; exchange: unknown }): ExchangeRelease {
   const releases = testReleases ?? EXCHANGE_RELEASES;
   if (releases.length === 0) {
