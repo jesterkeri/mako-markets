@@ -97,11 +97,15 @@ export async function signOrderForWallet(args: {
   const unwatch = args.watch(() => {
     moved = true;
   });
+  const changed = () => {
+    const now = args.current();
+    return moved || !now.account || !sameAddress(now.account, account) || now.chainId !== chainId;
+  };
   try {
-    return await signWatched(args, account, release, () => {
-      const now = args.current();
-      return moved || !now.account || !sameAddress(now.account, account) || now.chainId !== chainId;
-    });
+    const signature = await signWatched(args, account, release, changed);
+    // A change delivered after signWatched's last check, before this continuation, is caught here (Codex R3 F1).
+    if (changed()) throw new WalletOrderRefused('connection_changed', 'Your wallet changed while signing, so the order was not placed.');
+    return signature;
   } finally {
     unwatch();
   }
