@@ -5,6 +5,8 @@
 // nothing and sends a phone to /pools.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// Pinned paused, so flipping the switch to resume Rounds leaves this file green (adversary on 293ce45, spec 4: one switch).
+vi.mock('@/lib/rounds-status', async (orig) => ({ ...(await orig<typeof import('@/lib/rounds-status')>()), ROUNDS_PAUSED: true }));
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as React from 'react';
@@ -116,11 +118,10 @@ const deskRowLinks = (desk: HTMLElement) =>
 describe('Home rounds', () => {
   it('says rounds are not open instead of drawing a round, on desktop', () => {
     const { desk } = renderHome();
-    expect(within(desk).getByText('Rounds open soon')).toBeTruthy();
-    expect(within(desk).getByText('Rounds are not live on Mako Market yet. Pools are open now.')).toBeTruthy();
+    // Rounds is paused (src/lib/rounds-status.ts): the band says so and points to Me (claims) and Pools.
+    expect(within(desk).getByText("Rounds isn't available for now.")).toBeTruthy();
+    expect(within(desk).getByRole('link', { name: 'Go to Me' }).getAttribute('href')).toBe('/me');
     expect(within(desk).getByRole('link', { name: 'Browse pools' }).getAttribute('href')).toBe('/pools');
-    const remind = within(desk).getByRole('button', { name: 'Remind me · coming soon' }) as HTMLButtonElement;
-    expect(remind.disabled).toBe(true);
     // The column beside Pools is Mako Market's own pools now (2026-10-15), not a Rounds list; none is open here.
     expect(within(desk).queryByRole('region', { name: 'Rounds' })).toBeNull();
     expect(within(within(desk).getByRole('region', { name: 'Mako markets' })).getByText(/No Mako market is open right now/)).toBeTruthy();

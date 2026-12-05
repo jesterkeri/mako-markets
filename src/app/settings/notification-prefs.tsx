@@ -3,20 +3,23 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import type { NotificationKind, NotificationPrefs } from '@/lib/notifications/prefs';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 
 // #214 S1 Settings switches (NOTIFICATIONS_PLAN r8 §3.4). Reads and writes /api/user/notification-prefs for the
 // signed-in account; the server merges only the switch that changed, so two tabs never undo each other. Turning a kind
 // off stops new notifications of that kind and does not hide old ones.
 
 /// The Settings rows in plan order. `live` kinds have a working switch in S1; the rest arrive in later slices.
-export const NOTIFICATION_ROWS: { kind: NotificationKind; label: string; note: string; live: boolean }[] = [
+type NotificationRow = { kind: NotificationKind; label: string; note: string; live: boolean };
+export const NOTIFICATION_ROWS: NotificationRow[] = ([
   { kind: 'claim', label: 'Money to claim', note: 'Winnings, refunds and creator earnings', live: true },
   { kind: 'result', label: 'Results', note: 'A pool or round you are in settled against you', live: true },
   { kind: 'reply', label: 'Replies', note: 'Someone replies to your comment', live: true },
   { kind: 'closing', label: 'Entries closing', note: 'Betting on a pool you are in or watch closes within the hour', live: false },
   { kind: 'round_start', label: 'Round starting', note: 'A round you follow or entered opens soon', live: false },
   { kind: 'price', label: 'Price alerts', note: 'A price you set an alert for is reached', live: false },
-];
+  // Paused: no row offers a reminder for a round (adversary on 58d6a9a).
+] satisfies NotificationRow[]).filter((r) => !(ROUNDS_PAUSED && r.kind === 'round_start'));
 
 export function useNotificationPrefs(account: string) {
   const [prefs, setPrefs] = useState<NotificationPrefs | null>(null);

@@ -14,6 +14,8 @@ const NOW = Date.UTC(2027, 10, 7, 6, 5) / 1000;
 const SECOND_0120 = Date.UTC(2027, 10, 7, 6, 20) / 1000;
 
 const open = vi.fn();
+// The schedule form stays in the code for the day Rounds resumes; these tests pin it with the pause switched off.
+vi.mock('@/lib/rounds-status', async (orig) => ({ ...(await orig<typeof import('@/lib/rounds-status')>()), ROUNDS_PAUSED: false }));
 vi.mock('next/link', () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a>,
 }));

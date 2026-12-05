@@ -5,9 +5,11 @@ import { useState } from 'react';
 
 import { ConfirmSheet, type ConfirmSpec } from '@/components/ConfirmSheet';
 import { ListStateDesktop } from '@/components/ListState';
+import { RoundsPausedNotice } from '@/components/rounds/RoundsPausedNotice';
 import { SignInLink } from '@/components/signin/SignInLink';
 import { fromLocalInput, localInputProblem, toLocalInput } from '@/lib/datetime-local';
 import { BOUNDARY_STEP_S, DURATION_S, ENTRY_LEAD_S, MIN_LEAD_S, scheduleBlocker, V1_ASSET } from '@/lib/rounds-model';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 import { useLiveNowSec } from '@/lib/use-live-clock';
 import { useRoundTx } from '@/lib/use-round-tx';
 import { roundsContract, useIsCreator } from '@/lib/use-rounds';
@@ -43,11 +45,12 @@ export function ScheduleClient() {
       <Link href="/rounds" style={{ ...mono, fontSize: 12, color: 'var(--dim)', textDecoration: 'none' }}>
         ← ROUNDS
       </Link>
-      <h1 style={{ margin: '12px 0 8px', ...display, fontSize: 44, lineHeight: 1, letterSpacing: '-0.035em' }}>Schedule a round</h1>
+      <h1 style={{ margin: '12px 0 8px', ...display, fontSize: 44, lineHeight: 1, letterSpacing: '-0.035em' }}>{ROUNDS_PAUSED ? 'Rounds' : 'Schedule a round'}</h1>
       {child}
     </div>
   );
 
+  if (ROUNDS_PAUSED) return frame(<RoundsPausedNotice />);
   if (!roundsContract) return frame(<ListStateDesktop kind="rounds" state="not_open" />);
   if (!user) {
     return frame(

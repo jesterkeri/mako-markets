@@ -109,10 +109,11 @@ describe('/news', () => {
     await waitFor(() => expect(screen.getAllByText('News is unavailable right now.').length).toBe(2), { timeout: 5000 });
   });
 
-  it('related pools and rounds are not linked to stories yet, so they show as coming soon', async () => {
+  it('related pools are not linked to stories yet, so they show as coming soon; no Related round card', async () => {
     mount();
     await waitFor(() => expect(screen.getAllByText('SEC maps out crypto custody').length).toBeGreaterThan(0));
-    expect(screen.getAllByLabelText('Related round, coming soon').length).toBe(2);
+    // The Related round placeholder is gone (Rounds paused 2026-12-04; it said "open soon" while Rounds was live).
+    expect(screen.queryAllByLabelText('Related round, coming soon').length).toBe(0);
     expect(screen.getAllByLabelText('Related pool, coming soon').length).toBe(8);
   });
 });

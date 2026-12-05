@@ -46,6 +46,8 @@ function round(id: number, startTime: number, status: RoundStatus): Round {
   };
 }
 const ROUNDS = [round(37, NOW + HOUR, RoundStatus.Active), round(36, NOW - 300, RoundStatus.Active), round(35, NOW - 5 * HOUR, RoundStatus.Settled)];
+// These tests cover the unpaused Home hero; the paused copy is tested in home-page.test.tsx.
+vi.mock('@/lib/rounds-status', async (orig) => ({ ...(await orig<typeof import('@/lib/rounds-status')>()), ROUNDS_PAUSED: false }));
 vi.mock('@/lib/use-rounds', () => ({ roundsContract: {}, useRounds: () => ({ kind: 'ready', rounds: ROUNDS }) }));
 
 function pool(id: bigint, over: Partial<MarketWithId> = {}): MarketWithId {

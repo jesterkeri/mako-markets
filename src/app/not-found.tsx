@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 
 import { Mascot } from '@/components/Mascot';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 import { PhoneDetailChrome } from '@/components/shell/PhoneDetailChrome';
 import { StillInTheWaterDesktop, StillInTheWaterMobile } from '@/components/StillInTheWater';
 
@@ -55,11 +56,12 @@ export default function NotFound() {
                 The link is old or mistyped, or the round or pool it points to never existed. Nothing was bet here, so your balance is where you left it.
               </p>
               <div style={{ display: 'flex', gap: 10, marginTop: 24 }}>
-                <Link href="/rounds" className="mk-press97" style={{ ...deskButton, background: '#FACC15', color: '#000', boxShadow: '0 0 0 2px #111' }}>
-                  Go to Rounds →
+                {/* Paused: no invitation to Rounds; live: the original buttons (adversary on 58d6a9a). */}
+                <Link href={ROUNDS_PAUSED ? '/pools' : '/rounds'} className="mk-press97" style={{ ...deskButton, background: '#FACC15', color: '#000', boxShadow: '0 0 0 2px #111' }}>
+                  {ROUNDS_PAUSED ? 'Browse Pools →' : 'Go to Rounds →'}
                 </Link>
-                <Link href="/pools" className="mk-press97" style={{ ...deskButton, background: 'transparent', color: '#111', boxShadow: 'inset 0 0 0 2px #111' }}>
-                  Browse Pools
+                <Link href={ROUNDS_PAUSED ? '/me' : '/pools'} className="mk-press97" style={{ ...deskButton, background: 'transparent', color: '#111', boxShadow: 'inset 0 0 0 2px #111' }}>
+                  {ROUNDS_PAUSED ? 'Go to Me' : 'Browse Pools'}
                 </Link>
               </div>
             </div>
@@ -98,11 +100,11 @@ export default function NotFound() {
             </p>
             <div style={{ marginTop: 16 }}>
               <Link
-                href="/rounds"
+                href={ROUNDS_PAUSED ? '/pools' : '/rounds'}
                 className="m3-press"
                 style={{ height: 56, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 24px', borderRadius: 9999, background: 'var(--mako-signal)', color: '#000', boxShadow: 'var(--edge)', fontSize: 16, fontWeight: 800, textDecoration: 'none' }}
               >
-                Go to Rounds
+                {ROUNDS_PAUSED ? 'Browse pools' : 'Go to Rounds'}
               </Link>
             </div>
           </div>

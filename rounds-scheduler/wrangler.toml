@@ -8,7 +8,11 @@ compatibility_flags = ["nodejs_compat"]
 # two house creator keys (secrets HOUSE_1_PRIVATE_KEY, HOUSE_2_PRIVATE_KEY); never enters, settles or moves USDC.
 
 [triggers]
-crons = ["*/5 * * * *"]
+# Rounds is PAUSED by the owner (2026-12-04): no cron, so no new round is booked. To resume, replace
+# `crons = []` with the RESUME line below (without "# RESUME: ") and redeploy (wrangler deploy). The keeper is
+# separate and keeps settling open rounds. test/adversary-pacing-scheduler.test.ts checks the RESUME cron's pacing.
+# RESUME: crons = ["*/5 * * * *"]
+crons = []
 
 [limits]
 cpu_ms = 5000

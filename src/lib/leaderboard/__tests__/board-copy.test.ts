@@ -9,6 +9,7 @@ import manifest from '@/lib/mascot-manifest.json';
 
 import { BOARD_COPY, boardStateCopy, type BoardStateCopy } from '../board-copy';
 import { PERIODS, SCOPES, SORTS, type BoardPeriod } from '../board-view';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 
 const STATES: BoardStateCopy[] = [
   boardStateCopy('error', { period: 'week', syncing: false }),
@@ -62,9 +63,14 @@ describe('leaderboard copy', () => {
     ]);
   });
 
-  it('shows Rounds as coming soon and offers no win-rate sort', () => {
-    expect(SCOPES.find((s) => s.key === 'rounds')?.comingSoon).toBe(true);
-    expect(SCOPES.filter((s) => s.comingSoon).map((s) => s.key)).toEqual(['rounds']);
+  it('shows Rounds as coming soon (no Rounds tab at all while paused) and offers no win-rate sort', () => {
+    if (ROUNDS_PAUSED) {
+      expect(SCOPES.some((s) => s.key === 'rounds')).toBe(false);
+      expect(SCOPES.filter((s) => s.comingSoon)).toEqual([]);
+    } else {
+      expect(SCOPES.find((s) => s.key === 'rounds')?.comingSoon).toBe(true);
+      expect(SCOPES.filter((s) => s.comingSoon).map((s) => s.key)).toEqual(['rounds']);
+    }
     expect(SORTS.map((s) => s.key)).toEqual(['profit', 'volume']);
   });
 
