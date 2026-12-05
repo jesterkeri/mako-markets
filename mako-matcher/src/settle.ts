@@ -285,6 +285,7 @@ export class Settler {
     this.d.sql.exec(`INSERT INTO outbox (market_id, body) VALUES (?, ?)`, p.marketId, JSON.stringify(body));
     this.d.sql.exec(`DELETE FROM pending`);
     this.d.sql.exec(`DELETE FROM in_flight`);
+    this.d.sql.exec(`DELETE FROM meta WHERE k LIKE 'replace_tried:%'`);
   }
 
   /// Set once, when this storage first reports. Outbox ids restart at 1 if the settler's storage is ever lost; a
@@ -562,20 +563,31 @@ export class Settler {
       return;
     }
     if ((await getNonce(d.chain, row.sender, 'latest')) > BigInt(row.nonce)) return this.strand(row, p, 'its nonce passed it with no receipt (replaced)');
-    if ((await getTxInput(d.chain, row.hash)) === null) {
-      // Logged but not known to the node: the same signed bytes go out again (same hash, same nonce), unless they would
-      // now revert for a reason the settler can see: a deadline within EXPIRY_MARGIN_S by its own clock, the exchange
-      // paused, or its key no longer an operator (adversary R38: the first broadcast failed and the node came back
-      // later). Then a zero-value transfer to itself takes that nonce instead, so the call can never mine; the nonce
-      // passing with no receipt for the logged hash strands it on a later tick and its orders go back.
-      // The chain reads first, the clock after them: no await sits between the clock check and the broadcast below
-      // (adversary R44: the deadline was checked, then two slow reads ran, and the call went out expired).
-      const stopped = (await readPaused(d.chain)) || !(await readIsOperator(d.chain, row.sender));
-      const lateS = BigInt(Math.floor(d.now() / 1000) + EXPIRY_MARGIN_S);
-      const doomed =
-        stopped ||
-        (p.tradingClose !== undefined && lateS >= BigInt(p.tradingClose)) ||
-        allRecs(p).some((x) => BigInt(x.order.expiration) <= lateS);
+    const known = (await getTxInput(d.chain, row.hash)) !== null;
+    // Logged but not known to the node: the same signed bytes go out again (same hash, same nonce), unless they would
+    // now revert for a reason the settler can see: a deadline within EXPIRY_MARGIN_S by its own clock, the exchange
+    // paused, or its key no longer an operator (adversary R38: the first broadcast failed and the node came back
+    // later). Then a zero-value transfer to itself takes that nonce instead, so the call can never mine; the nonce
+    // passing with no receipt for the logged hash strands it on a later tick and its orders go back.
+    // The same check runs when the node still HAS the call (Codex MATCHER R11 F1): a pending call that ages past an
+    // expiry or the close would otherwise be polled until it mines and reverts at the operator's cost. The replacement
+    // is then only an attempt: until a receipt exists for that nonce neither transaction is known to have won, so the
+    // marks stay held and nothing is reported. A late receipt for the original is applied as it is (onReceipt, at the
+    // top of every recovery); the nonce passing with no receipt for it strands it (strand).
+    // The chain reads first, the clock after them: no await sits between the clock check and the broadcast below
+    // (adversary R44: the deadline was checked, then two slow reads ran, and the call went out expired).
+    const stopped = (await readPaused(d.chain)) || !(await readIsOperator(d.chain, row.sender));
+    const lateS = BigInt(Math.floor(d.now() / 1000) + EXPIRY_MARGIN_S);
+    const doomed =
+      stopped ||
+      (p.tradingClose !== undefined && lateS >= BigInt(p.tradingClose)) ||
+      allRecs(p).some((x) => BigInt(x.order.expiration) <= lateS);
+    // A pending call is replaced at most once per STRAND_WAIT_MS, so a call the node keeps costs no broadcast every
+    // tick. A call the node does not know keeps its own every-tick re-broadcast.
+    const tryKey = `replace_tried:${row.hash}`;
+    const tried = this.meta(tryKey);
+    const bounded = known && doomed && tried !== null && d.now() - Number(tried) < STRAND_WAIT_MS;
+    if (!known || (doomed && !bounded)) {
       try {
         let raw = row.raw;
         if (doomed) {
@@ -588,6 +600,7 @@ export class Settler {
             `INSERT OR IGNORE INTO send_log (hash, sender, nonce, gas_limit, max_fee, reserved, charge, utc_day, market_id, status, at) VALUES (?, ?, ?, '21000', ?, '0', NULL, ?, ?, 'replacement', ?)`,
             keccak256(raw), row.sender, row.nonce, fee.toString(), row.utc_day, row.market_id, d.now(),
           );
+          if (known) this.setMeta(tryKey, String(d.now()));
           this.alertOnce('rebroadcast_replaced', `the logged call ${row.hash} would now revert; a zero-value transfer takes its nonce and its orders go back`);
         }
         this.spent++;

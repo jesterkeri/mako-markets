@@ -109,6 +109,11 @@ approved. These are left out on purpose:
   that market until a person restarts it.
 - The nonce is the larger of the node's pending count and the log's next nonce. A transaction whose nonce is passed
   with no receipt is "stranded": its whole reservation stays counted and its orders go back to the book.
+- Recovery of a call the node still holds (visible by hash, no receipt, nonce unused) applies the same deadline,
+  trading-close and pause checks as one the node lost: past a deadline, a zero-value self-transfer at the same nonce is
+  logged ('replacement', reserved 0) then broadcast, at most once per `STRAND_WAIT_MS`. Neither transaction is believed
+  to have lost until a receipt exists for that nonce: the marks stay held, nothing is reported, a late receipt for the
+  original applies its real result, and a nonce passed with no receipt for it strands it as above.
 - A party whose check frame is missing from the simulation trace holds the match (it cannot be verified).
 - The settler needs `PRIMARY_RPC_URL` (traces); the public RPC alone is not enough for it.
 
