@@ -108,6 +108,7 @@ import {
 } from './private-markets/pm-call-allowlist';
 import { assertRoundsSendBatched, assertRoundsSendCall, isRoundsTarget } from './rounds-call-allowlist';
 import { assertRoundsRelease } from './rounds-release';
+import { assertMxSendBatched, assertMxSendCall, isExchangeTarget } from './exchange-call-allowlist';
 import { isProtocolRecipient } from './protocol-recipients';
 
 const MAX_UINT_256 = (1n << 256n) - 1n;
@@ -227,7 +228,15 @@ export type NotAllowedReason =
   | 'round_bad_schedule_args'
   | 'round_bad_approval'
   | 'round_not_creator'
-  | 'round_state_rpc_failure';
+  | 'round_state_rpc_failure'
+  // Mako order-book exchange (exchange-call-allowlist.ts). mx_unavailable: the exchange release record is empty, so
+  // nothing on the exchange is sponsored or sent.
+  | 'mx_unavailable'
+  | 'mx_bad_target'
+  | 'mx_bad_args'
+  | 'mx_bad_approval'
+  | 'mx_not_maker'
+  | 'mx_bad_signer';
 
 export class NotAllowedError extends Error {
   constructor(
@@ -1953,6 +1962,9 @@ export async function assertSponsoredCallData(args: {
   chainId: number;
   safeAddress: Address;
   callData: Hex;
+  /// The session's recorded embedded EOA (the pending row's magicEoa): the only signer an mx_set_order_signer call may
+  /// register. Absent, that call is refused.
+  embeddedEoa?: Address | null;
 }): Promise<void> {
   let decoded: {
     functionName: 'executeUserOp' | 'executeUserOpWithErrorString';
@@ -2208,6 +2220,11 @@ export async function assertSponsoredCallData(args: {
       await assertRoundsRelease();
       return;
     }
+    if (isExchangeTarget(args.chainId, to)) {
+      // Mako order-book exchange: the target is named by the release record only; empty record = never true.
+      assertMxSendCall({ to, value, data }, { chainId: args.chainId, safeAddress: args.safeAddress, embeddedEoa: args.embeddedEoa });
+      return;
+    }
     throw new NotAllowedError('bad_to');
   }
 
@@ -2334,6 +2351,11 @@ export async function assertSponsoredCallData(args: {
       // Rounds: only [approve(ROUNDS, <the enter amount>) on USDC, enter(...)] (Codex S2 r1).
       assertRoundsSendBatched(sub0, sub1);
       await assertRoundsRelease();
+      return;
+    }
+    if (isExchangeTarget(args.chainId, sub1.to)) {
+      // Exchange: only [approve(EXCHANGE, <amount>) on USDC, deposit(<amount>)].
+      assertMxSendBatched(sub0, sub1, { chainId: args.chainId, safeAddress: args.safeAddress });
       return;
     }
     // Unknown sub[1] target. Reject defensively — neither v4 batched

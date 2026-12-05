@@ -83,7 +83,16 @@ export type SponsorRequestBody =
   | { kind: 'round_enter_batched'; chainId: number; calls: [Call, Call] }
   | { kind: 'round_claim'; chainId: number; call: Call }
   | { kind: 'round_refund'; chainId: number; call: Call }
-  | { kind: 'round_schedule'; chainId: number; call: Call };
+  | { kind: 'round_schedule'; chainId: number; call: Call }
+  // Mako order-book exchange: see src/lib/exchange-client.ts.
+  | { kind: 'mx_deposit_batched'; chainId: number; calls: [Call, Call] }
+  | { kind: 'mx_withdraw'; chainId: number; call: Call }
+  | { kind: 'mx_cancel'; chainId: number; call: Call }
+  | { kind: 'mx_cancel_all'; chainId: number; call: Call }
+  | { kind: 'mx_mint'; chainId: number; call: Call }
+  | { kind: 'mx_merge'; chainId: number; call: Call }
+  | { kind: 'mx_redeem'; chainId: number; call: Call }
+  | { kind: 'mx_set_order_signer'; chainId: number; call: Call };
 
 /// Successful 200 response from /api/aa/sponsor on the happy path.
 export type SponsorResponse = {

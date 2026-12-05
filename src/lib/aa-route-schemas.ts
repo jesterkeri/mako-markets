@@ -421,6 +421,80 @@ const RoundScheduleRequest = z
   })
   .strict();
 
+// Mako order-book exchange (plan section 6.4), validated in exchange-call-allowlist.ts; every kind is
+// refused while the exchange release record is empty.
+const MxDepositBatchedRequest = z
+  .object({
+    kind: z.literal('mx_deposit_batched'),
+    chainId: z.literal(MONAD_TESTNET_ID),
+    /// Exactly `[approve(EXCHANGE, amount) on USDC, deposit(amount)]`, built into a MultiSend by the lib.
+    calls: z.tuple([CallShape, CallShape]),
+  })
+  .strict();
+
+const MxWithdrawRequest = z
+  .object({
+    kind: z.literal('mx_withdraw'),
+    chainId: z.literal(MONAD_TESTNET_ID),
+    /// `withdraw(amount)` on the exchange (exit allowance bucket).
+    call: CallShape,
+  })
+  .strict();
+
+const MxCancelRequest = z
+  .object({
+    kind: z.literal('mx_cancel'),
+    chainId: z.literal(MONAD_TESTNET_ID),
+    /// `cancelOrders([order])` on the exchange; the order's maker must be the Safe.
+    call: CallShape,
+  })
+  .strict();
+
+const MxCancelAllRequest = z
+  .object({
+    kind: z.literal('mx_cancel_all'),
+    chainId: z.literal(MONAD_TESTNET_ID),
+    /// `incrementNonce()` on the exchange (exit allowance bucket).
+    call: CallShape,
+  })
+  .strict();
+
+const MxMintRequest = z
+  .object({
+    kind: z.literal('mx_mint'),
+    chainId: z.literal(MONAD_TESTNET_ID),
+    /// `mintSets(marketId, n)` on the exchange.
+    call: CallShape,
+  })
+  .strict();
+
+const MxMergeRequest = z
+  .object({
+    kind: z.literal('mx_merge'),
+    chainId: z.literal(MONAD_TESTNET_ID),
+    /// `mergeSets(marketId, n)` on the exchange.
+    call: CallShape,
+  })
+  .strict();
+
+const MxRedeemRequest = z
+  .object({
+    kind: z.literal('mx_redeem'),
+    chainId: z.literal(MONAD_TESTNET_ID),
+    /// `redeem(marketId)` on the exchange.
+    call: CallShape,
+  })
+  .strict();
+
+const MxSetOrderSignerRequest = z
+  .object({
+    kind: z.literal('mx_set_order_signer'),
+    chainId: z.literal(MONAD_TESTNET_ID),
+    /// `setOrderSigner(<the session's embedded EOA>)` on the exchange.
+    call: CallShape,
+  })
+  .strict();
+
 export const SponsorRequest = z.discriminatedUnion('kind', [
   SmokeRequest,
   BetSingleRequest,
@@ -448,6 +522,14 @@ export const SponsorRequest = z.discriminatedUnion('kind', [
   RoundClaimRequest,
   RoundRefundRequest,
   RoundScheduleRequest,
+  MxDepositBatchedRequest,
+  MxWithdrawRequest,
+  MxCancelRequest,
+  MxCancelAllRequest,
+  MxMintRequest,
+  MxMergeRequest,
+  MxRedeemRequest,
+  MxSetOrderSignerRequest,
 ]);
 
 export type SponsorRequest = z.infer<typeof SponsorRequest>;

@@ -602,6 +602,8 @@ export const aaSponsorLimits = pgTable(
     chainId: integer('chain_id').notNull(),
     day: date('day').notNull(),
     count: integer('count').notNull().default(0),
+    /// Exit allowance (0021): the day's `mx_cancel_all` + `mx_withdraw` operations, never counted in `count`.
+    exitCount: integer('exit_count').notNull().default(0),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.userId, t.chainId, t.day] }),

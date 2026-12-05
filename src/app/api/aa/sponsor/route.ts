@@ -16,6 +16,16 @@ import {
   assertRoundScheduleShape,
   assertRoundScheduler,
 } from '@/lib/rounds-call-allowlist';
+import {
+  assertMxCancelAllCall,
+  assertMxCancelCall,
+  assertMxDepositBatchedCalls,
+  assertMxMergeCall,
+  assertMxMintCall,
+  assertMxRedeemCall,
+  assertMxSetOrderSignerCall,
+  assertMxWithdrawCall,
+} from '@/lib/exchange-call-allowlist';
 import { PENDING_TTL_MS, VALIDITY_WINDOW_MAX_UINT48 } from '@/lib/aa-constants';
 import { isSupportedAaChainId } from '@/lib/aa-config';
 import { isPmEnabled } from '@/lib/pm-enabled';
@@ -72,6 +82,8 @@ import { SponsorRequest } from '@/lib/aa-route-schemas';
 import {
   decrementForRefund,
   incrementOrReject,
+  SponsorExitNotReady,
+  type SponsorBucket,
 } from '@/lib/aa-sponsor-limits';
 import { MONAD_TESTNET_ID } from '@/lib/chain';
 import { checkSameOrigin } from '@/lib/csrf';
@@ -361,7 +373,14 @@ export async function POST(req: Request) {
           | 'round_enter'
           | 'round_claim'
           | 'round_refund'
-          | 'round_schedule';
+          | 'round_schedule'
+          | 'mx_withdraw'
+          | 'mx_cancel'
+          | 'mx_cancel_all'
+          | 'mx_mint'
+          | 'mx_merge'
+          | 'mx_redeem'
+          | 'mx_set_order_signer';
         call: Call;
       }
     | {
@@ -370,7 +389,8 @@ export async function POST(req: Request) {
           | 'create_market_batched'
           | 'pm_bet_batched'
           | 'pm_stake_batched'
-          | 'round_enter_batched';
+          | 'round_enter_batched'
+          | 'mx_deposit_batched';
         calls: readonly [Call, Call];
       };
   try {
@@ -983,6 +1003,42 @@ export async function POST(req: Request) {
         buildArgs = { kind: 'round_enter_batched', calls };
         break;
       }
+      // Mako order-book exchange (plan section 6.4). Refused with mx_unavailable while the release record is empty.
+      case 'mx_withdraw':
+      case 'mx_cancel':
+      case 'mx_cancel_all':
+      case 'mx_mint':
+      case 'mx_merge':
+      case 'mx_redeem':
+      case 'mx_set_order_signer': {
+        const c = parsed.data.call;
+        const call: Call = {
+          to: c.to as Address,
+          value: hexToBigInt(c.value as Hex),
+          data: c.data as Hex,
+        };
+        const kind = parsed.data.kind;
+        const ctx = { chainId, safeAddress, embeddedEoa: session.magicEoa as Address, call };
+        if (kind === 'mx_withdraw') assertMxWithdrawCall(ctx);
+        else if (kind === 'mx_cancel') assertMxCancelCall(ctx);
+        else if (kind === 'mx_cancel_all') assertMxCancelAllCall(ctx);
+        else if (kind === 'mx_mint') assertMxMintCall(ctx);
+        else if (kind === 'mx_merge') assertMxMergeCall(ctx);
+        else if (kind === 'mx_redeem') assertMxRedeemCall(ctx);
+        else assertMxSetOrderSignerCall(ctx);
+        buildArgs = { kind, call };
+        break;
+      }
+      case 'mx_deposit_batched': {
+        const [a, b] = parsed.data.calls;
+        const calls: readonly [Call, Call] = [
+          { to: a.to as Address, value: hexToBigInt(a.value as Hex), data: a.data as Hex },
+          { to: b.to as Address, value: hexToBigInt(b.value as Hex), data: b.data as Hex },
+        ];
+        assertMxDepositBatchedCalls({ chainId, safeAddress, calls });
+        buildArgs = { kind: 'mx_deposit_batched', calls };
+        break;
+      }
     }
   } catch (e) {
     if (e instanceof NotAllowedError) {
@@ -998,7 +1054,7 @@ export async function POST(req: Request) {
         kind: parsed.data.kind,
       });
       // Rounds not live is not the caller's fault (503); a failed creator read is an upstream failure (502).
-      const status = e.reason === 'round_unavailable' ? 503 : e.reason === 'round_state_rpc_failure' ? 502 : 403;
+      const status = e.reason === 'round_unavailable' || e.reason === 'mx_unavailable' ? 503 : e.reason === 'round_state_rpc_failure' ? 502 : 403;
       return Response.json(
         { error: 'NOT_ALLOWED', reason: e.reason },
         { status },
@@ -1105,11 +1161,24 @@ export async function POST(req: Request) {
     }
   }
 
-  // Step 7: atomic rate-limit increment.
-  const limit = await incrementOrReject({
-    userId: session.userId,
-    chainId,
-  });
+  // Step 7: atomic rate-limit increment. Cancel all and withdraw count against the separate exit allowance (4 a day,
+  // never against the 20); every other kind, the other mx kinds included, counts against the general 20 (plan 6.4).
+  const bucket: SponsorBucket = buildArgs.kind === 'mx_cancel_all' || buildArgs.kind === 'mx_withdraw' ? 'exit' : 'general';
+  let limit: Awaited<ReturnType<typeof incrementOrReject>>;
+  try {
+    limit = await incrementOrReject({
+      userId: session.userId,
+      chainId,
+      bucket,
+    });
+  } catch (e) {
+    // Code shipped before migration 0021: an exit operation is not available yet (counted nowhere, built never).
+    if (e instanceof SponsorExitNotReady) {
+      console.error('[aa.sponsor.exit_not_ready]', { userId: session.userId, chainId, kind: buildArgs.kind });
+      return Response.json({ error: 'NOT_ALLOWED', reason: 'mx_unavailable' }, { status: 503 });
+    }
+    throw e;
+  }
   if (limit.kind === 'cap_exceeded') {
     return Response.json(
       { error: 'CAP_EXCEEDED', count: limit.count },
@@ -1148,7 +1217,7 @@ export async function POST(req: Request) {
     }
   } catch (e) {
     if (e instanceof SigningWindowExhaustedError) {
-      await decrementForRefund({ userId: session.userId, chainId });
+      await decrementForRefund({ userId: session.userId, chainId, bucket, day: limit.day });
       console.error('[aa.sponsor.creator_fee_signing_window_exhausted]', { stage: e.message });
       return Response.json({ error: 'VALIDATE_FAILED', reason: 'signing_window_exhausted' }, { status: 502 });
     }
@@ -1156,7 +1225,7 @@ export async function POST(req: Request) {
     // Pimlico-side failures preserve the count (the user's attempt counted
     // against the local cap; Pimlico enforces dollar caps independently).
     if (isPathXMismatch(e)) {
-      await decrementForRefund({ userId: session.userId, chainId });
+      await decrementForRefund({ userId: session.userId, chainId, bucket, day: limit.day });
     }
     const summary = summarizeAaErrorWithCause(e);
     console.error('[aa.sponsor.build_failed]', summary);
@@ -1189,7 +1258,7 @@ export async function POST(req: Request) {
   if (inserted.kind === 'conflict') {
     // Lost the partial-index race. Refund this caller's increment; the
     // Pimlico spend on `built` is unrecoverable but logged.
-    await decrementForRefund({ userId: session.userId, chainId });
+    await decrementForRefund({ userId: session.userId, chainId, bucket, day: limit.day });
     console.warn('[aa.sponsor.race_lost]', {
       userId: session.userId,
       chainId,
@@ -1225,7 +1294,7 @@ export async function POST(req: Request) {
     if (retired === 'already_claimed') {
       return Response.json({ error: 'IN_FLIGHT', message: 'the claim is already being sent' }, { status: 409 });
     }
-    await decrementForRefund({ userId: session.userId, chainId });
+    await decrementForRefund({ userId: session.userId, chainId, bucket, day: limit.day });
     return Response.json({ error: 'VALIDATE_FAILED', reason: 'signing_window_exhausted' }, { status: 502 });
   }
 

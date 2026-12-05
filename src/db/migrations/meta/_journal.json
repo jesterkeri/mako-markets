@@ -148,6 +148,13 @@
       "when": 1792540900000,
       "tag": "0020_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1792541000000,
+      "tag": "0021_aa_sponsor_exit_count",
+      "breakpoints": true
     }
   ]
 }
