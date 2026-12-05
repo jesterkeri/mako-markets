@@ -1,0 +1,9 @@
+{
+  "what": "order-abi.json is the shared order vectors of the contracts repo (test/vectors/order-abi.json, schema mako-order-abi-vectors/1); SafeProxy.runtime.hex is eth_getCode of a Safe v1.4.1 proxy made by the real factory",
+  "copiedFrom": "the matcher's vendored copy at mako-markets/.claude/worktrees/mako-matcher/mako-matcher/data, which records contracts branch feat/outcome-exchange-v1 e386bf4. The contracts checkout here has no test/vectors directory, so this copy was not compared with origin/main 2dc34f5 directly.",
+  "sha256": {
+    "order-abi.json": "054e442c1d3c1a4a2e64a3864b50a21181dff0bb1f79ae7c335d67aaf51ed50c",
+    "SafeProxy.runtime.hex": "1ae7c18bcf7e97d20515ca89affa1ff92f2676d7aead92960597eb3f2d71333a"
+  },
+  "warning": "Every private key in order-abi.json is derived from a public label and controls nothing."
+}
