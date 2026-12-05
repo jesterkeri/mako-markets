@@ -19,8 +19,10 @@ function allScripts(dir: string): string[] {
   const out: string[] = [];
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
+    // No directory is skipped, node_modules included: only the repo root's node_modules is third-party code, and this
+    // walks src/ and scripts/ alone, so a nested one is app code reachable by a relative import (adversary on 867c85b).
     if (statSync(p).isDirectory()) {
-      if (name !== 'node_modules') out.push(...allScripts(p));
+      out.push(...allScripts(p));
     } else if (SCRIPT.test(name)) {
       out.push(p);
     }
@@ -60,30 +62,31 @@ function specifiers(sf: ts.SourceFile): string[] {
   visit(sf);
   return out;
 }
+/// A string expression's value when it is built only from literals (`+` chains, templates), else null.
+function fold(n: ts.Expression): string | null {
+  if (ts.isStringLiteralLike(n)) return n.text;
+  if (ts.isParenthesizedExpression(n)) return fold(n.expression);
+  if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const l = fold(n.left);
+    const r = l === null ? null : fold(n.right);
+    return l === null || r === null ? null : l + r;
+  }
+  if (ts.isTemplateExpression(n)) {
+    let t = n.head.text;
+    for (const span of n.templateSpans) {
+      const v = fold(span.expression);
+      if (v === null) return null;
+      t += v + span.literal.text;
+    }
+    return t;
+  }
+  return null;
+}
 /// Every string the program can see as written: each literal's value (escapes resolved), and every `+` chain of
 /// literals folded into one string (adversary on db8aea6: '\u0070ersonal_sign' and 'personal_' + 'sign' passed a scan
 /// of the printed source). Each is appended quoted, so the pins below match it as a literal.
 function literalValues(sf: ts.SourceFile): string[] {
   const out: string[] = [];
-  const fold = (n: ts.Expression): string | null => {
-    if (ts.isStringLiteralLike(n)) return n.text;
-    if (ts.isParenthesizedExpression(n)) return fold(n.expression);
-    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      const l = fold(n.left);
-      const r = l === null ? null : fold(n.right);
-      return l === null || r === null ? null : l + r;
-    }
-    if (ts.isTemplateExpression(n)) {
-      let t = n.head.text;
-      for (const span of n.templateSpans) {
-        const v = fold(span.expression);
-        if (v === null) return null;
-        t += v + span.literal.text;
-      }
-      return t;
-    }
-    return null;
-  };
   const visit = (n: ts.Node) => {
     if (ts.isStringLiteralLike(n) || ts.isBinaryExpression(n) || ts.isTemplateExpression(n)) {
       const v = fold(n as ts.Expression);
@@ -339,10 +342,16 @@ describe('the embedded wallet signs and exports only from the listed modules (it
       const sf = parse(f.text, f.path);
       const visit = (n: ts.Node) => {
         if (ts.isPropertyAccessExpression(n) && MEMBERS.has(n.name.text)) seen.push(`${f.path}: .${n.name.text}`);
-        if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) && MEMBERS.has(n.argumentExpression.text)) seen.push(`${f.path}: .${n.argumentExpression.text}`);
+        // Computed names built only from literals count too ('sign' + 'Message', `sign${'Message'}`), in member access
+        // and in destructuring ({ 'signMessage': s }, { ['sign' + 'Message']: s }) (adversary on 867c85b).
+        if (ts.isElementAccessExpression(n)) {
+          const v = fold(n.argumentExpression);
+          if (v !== null && MEMBERS.has(v)) seen.push(`${f.path}: .${v}`);
+        }
         if (ts.isBindingElement(n)) {
           const key = n.propertyName ?? n.name;
-          if (ts.isIdentifier(key) && MEMBERS.has(key.text)) seen.push(`${f.path}: { ${key.text} }`);
+          const v = ts.isIdentifier(key) || ts.isStringLiteralLike(key) ? key.text : ts.isComputedPropertyName(key) ? fold(key.expression) : null;
+          if (v !== null && MEMBERS.has(v)) seen.push(`${f.path}: { ${v} }`);
         }
         ts.forEachChild(n, visit);
       };
