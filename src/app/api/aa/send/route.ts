@@ -308,6 +308,7 @@ export async function POST(req: Request) {
       chainId: row.chainId,
       safeAddress: row.safeAddress as Address,
       callData: row.userOp.callData as Hex,
+      embeddedEoa: row.magicEoa as Address,
     });
   } catch (e) {
     if (e instanceof NotAllowedError) {
