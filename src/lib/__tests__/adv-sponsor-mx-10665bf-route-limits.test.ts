@@ -129,7 +129,7 @@ describe('buckets through the real route and SQL', () => {
     expect(r[0].exit_count).toBe(6);
   });
 
-  it('an empty record or one for another chain counts nothing, for every kind', async () => {
+  it('an empty record or one for another chain counts nothing, for a withdraw, a cancel-all and a mint', async () => {
     for (const rec of [[], [{ ...release, chainId: 1 }]]) {
       setExchangeReleasesForTest(rec);
       for (const make of [withdraw, cancelAll, mint]) {
