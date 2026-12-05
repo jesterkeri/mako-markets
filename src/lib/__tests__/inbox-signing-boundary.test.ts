@@ -212,19 +212,36 @@ const EXPECTED_OUTSIDE_ROOTS = ['src/lib/__chromium__/vitest.config.ts -> ../../
 /// Wallet signing and sending members (and provider `.request`) in every production module, one entry per use, each
 /// with its reason (the pin below). A new use anywhere, or one more in a listed file, is a reviewed change here.
 const EXPECTED_WALLET_MEMBERS = [
+  'scripts/auto-resolver.mts: .writeContract', // operator's local resolver, viem wallet from its own key; never bundled
   'scripts/rotate-admin.mts: .sendTransaction', // operator's one-off admin rotation, viem wallet from the admin key; never bundled
+  'scripts/rotate-admin.mts: .writeContract', // operator's one-off admin rotation, viem wallet from the admin key; never bundled
+  'scripts/rotate-admin.mts: .writeContract',
+  'scripts/rotate-admin.mts: .writeContract',
+  'scripts/rotate-admin.mts: .writeContract',
+  'scripts/seed-crypto.mts: .writeContract', // operator seed script, viem wallet from a local key; never bundled
+  'scripts/seed-football.mts: .writeContract', // operator seed script, viem wallet from a local key; never bundled
+  'scripts/seed-nba.mts: .writeContract', // operator seed script, viem wallet from a local key; never bundled
+  'scripts/seed.mts: .writeContract', // operator seed script, viem wallet from a local key; never bundled
   'src/app/dev/privy-matrix/Harness.tsx: .getEthereumProvider', // dev pages only
   'src/app/dev/privy-matrix/Harness.tsx: .request', // dev pages only: the matrix personal_sign probe
   'src/app/dev/privy-matrix/Harness.tsx: { exportWallet }', // dev pages only
   'src/app/pools/[id]/pnl/[tx]/[log]/[state]/page.tsx: .sign', // a share card's + or - sign, not a signature
   'src/app/pools/[id]/pnl/[tx]/[log]/[state]/page.tsx: .sign',
+  'src/components/AdminLogin.tsx: { signMessageAsync }', // wagmi useSignMessage (pinned in the wagmi list): admin sign-in proof
   'src/components/PrivyAuth.tsx: .getEthereumProvider', // EmbeddedSignerBridge: hands the provider to embedded-signer.ts
   'src/components/PrivyAuth.tsx: { exportWallet }', // EmbeddedActionsProvider.exportKey: clears MFA, then exports
+  'src/components/profile/WalletSignInPrompt.tsx: { signMessageAsync }', // wagmi useSignMessage: wallet sign-in proof
   'src/components/signin/PrivyEmailBridge.tsx: { signMessage }', // useSignMessage: the sign-in proof message only
+  'src/components/signin/SignInDialog.tsx: { signMessageAsync }', // wagmi useSignMessage: wallet sign-in proof
   'src/lib/embedded-signer.ts: .request', // inside signSafeOpHash and signOrderForSafe only (pinned below)
   'src/lib/embedded-signer.ts: .request',
   'src/lib/embedded-signer.ts: .request',
   'src/lib/embedded-signer.ts: .request',
+  'src/lib/hooks.ts: { writeContractAsync }', // wagmi useWriteContract: the connected wallet sends its own pool/round tx
+  'src/lib/hooks.ts: { writeContractAsync }',
+  'src/lib/hooks.ts: { writeContractAsync }',
+  'src/lib/hooks.ts: { writeContractAsync }',
+  'src/lib/hooks.ts: { writeContractAsync }',
   'src/lib/leaderboard/rpc-gate.ts: .request', // a viem transport wrapper around a public RPC read client
   'src/lib/pnl-card-image.tsx: .sign', // a share card's + or - sign
   'src/lib/pnl-card-image.tsx: .sign',
@@ -234,9 +251,13 @@ const EXPECTED_WALLET_MEMBERS = [
   'src/lib/pnl-card-image.tsx: .sign',
   'src/lib/pnl-card-image.tsx: { sign }', // a share card's + or - sign (SignedText prop)
   'src/lib/private-markets/use-create-market.ts: .request', // viem simulateContract's result (sim.request), sent by the user's own wallet
+  'src/lib/private-markets/use-create-market.ts: { writeContractAsync }', // wagmi useWriteContract (dark PM)
   'src/lib/private-markets/use-pm-bet-stake.ts: .request', // viem simulateContract's result (sim.request)
   'src/lib/private-markets/use-pm-bet-stake.ts: .request',
+  'src/lib/private-markets/use-pm-bet-stake.ts: { writeContractAsync }', // wagmi useWriteContract (dark PM)
+  'src/lib/private-markets/use-pm-bet-stake.ts: { writeContractAsync }',
   'src/lib/private-markets/use-pm-single-arg-action.ts: .request', // viem simulateContract's result (sim.request)
+  'src/lib/private-markets/use-pm-single-arg-action.ts: { writeContractAsync }', // wagmi useWriteContract (dark PM)
   'src/lib/privy-config-check.ts: .ethereum', // Privy app settings' embedded_wallets.ethereum (create_on_login), not a provider
   'src/lib/privy-config-check.ts: .ethereum',
   'src/lib/sentry-options.ts: .request', // Sentry's event.request, scrubbed before sending
@@ -245,7 +266,13 @@ const EXPECTED_WALLET_MEMBERS = [
   'src/lib/sentry-options.ts: .request',
   'src/lib/sentry-options.ts: .request',
   'src/lib/sentry-options.ts: .request',
+  'src/lib/use-pool-tx.ts: { writeContractAsync }', // wagmi useWriteContract: the connected wallet's own pool tx
+  'src/lib/use-round-tx.ts: { writeContractAsync }', // wagmi useWriteContract: the connected wallet's own round tx
+  'src/lib/use-wallet-send.ts: { writeContractAsync }', // wagmi useWriteContract, handed to wallet-send.ts
+  'src/lib/wallet-auth-client.ts: .signMessageAsync', // calls the signMessageAsync the sign-in components pass in
   'src/lib/wallet-order-signer.ts: .signTypedData', // the wallet order signer (plan 8.2)
+  'src/lib/wallet-order-signer.ts: { signTypedDataAsync }', // wagmi useSignTypedData: a connected wallet signs its own Order (plan 8.2)
+  'src/lib/wallet-send.ts: .writeContractAsync', // calls the writeContractAsync use-wallet-send.ts passes in
 ];
 
 describe('the authenticator is never removable from Mako Market [G1]', () => {
@@ -400,7 +427,12 @@ describe('the embedded wallet signs and exports only from the listed modules (it
     // PrivyAuth.tsx passed). Read from the syntax tree (member accesses and destructured names), so prose such as
     // "sign in" is not counted.
     // `ethereum` and `getProvider` too: an injected wallet's provider or a connector's (adversary on 3fc130c).
-    const MEMBERS = new Set(['sign', 'signMessage', 'signTransaction', 'sendTransaction', 'signTypedData', 'signAuthorization', 'sign7702Authorization', 'signRawHash', 'signHash', 'exportWallet', 'getEthereumProvider', 'request', 'ethereum', 'getProvider']);
+    // Contract writes, batched calls, raw sends and the clients that make them too (adversary on 6f4ee05: a viem wallet
+    // client over an EIP-6963 provider, and a wagmi connector's getClient(), each sending with writeContract, passed).
+    const MEMBERS = new Set(['sign', 'signMessage', 'signTransaction', 'sendTransaction', 'signTypedData', 'signAuthorization', 'sign7702Authorization', 'signRawHash', 'signHash', 'exportWallet', 'getEthereumProvider', 'request', 'ethereum', 'getProvider',
+      'writeContract', 'writeContractSync', 'deployContract', 'sendRawTransaction', 'sendRawTransactionSync', 'sendTransactionSync', 'sendCalls', 'sendCallsSync', 'sendUserOperation',
+      'signMessageAsync', 'signTypedDataAsync', 'sendTransactionAsync', 'writeContractAsync', 'sendCallsAsync', 'deployContractAsync',
+      'getClient', 'getWalletClient', 'getConnectorClient']);
     // Every production module, not only the Privy ones (adversary on 601be17: a helper in PrivyAuth.tsx returned the
     // wallet and a new file called .sign on it). `.request` is counted too: it is how a provider is asked anything.
     const seen: string[] = [];
@@ -531,9 +563,29 @@ describe('the embedded wallet signs and exports only from the listed modules (it
 
   it('every order-signing path asserts the exchange release record first', () => {
     // Why (plan 8.1 step 1, 8.2): no record or a different chain or exchange signs nothing, including the wallet path.
-    for (const file of ['lib/embedded-signer.ts', 'lib/wallet-order-signer.ts']) {
-      const src = code(readFileSync(join(SRC, file), 'utf8'), file);
-      expect(src, file).toMatch(/assertExchangeRelease\(/);
+    // Read from the syntax tree, not the text (adversary on 6f4ee05: a signer that built `release` from the caller's
+    // chain and exchange, with the real call behind a dead `if`, passed a text match). In each signing function:
+    // `const release = assertExchangeRelease(...)` is a statement of the function body itself (not inside a branch),
+    // it comes before the first await, and the caller's `args.chainId` / `args.exchange` are read nowhere else, so
+    // the domain can only come from the record.
+    for (const [file, fn] of [['lib/embedded-signer.ts', 'signOrderForSafe'], ['lib/wallet-order-signer.ts', 'signOrderForWallet']]) {
+      const sf = parse(readFileSync(join(SRC, file), 'utf8'), file);
+      const decl = sf.statements.find((st): st is ts.FunctionDeclaration => ts.isFunctionDeclaration(st) && st.name?.text === fn);
+      expect(decl?.body, `${file}: ${fn}`).toBeTruthy();
+      const body = decl!.body!.statements;
+      const at = body.findIndex((st) => ts.isVariableStatement(st) && st.declarationList.declarations.some((d) =>
+        ts.isIdentifier(d.name) && d.name.text === 'release' && !!d.initializer && ts.isCallExpression(d.initializer) &&
+        ts.isIdentifier(d.initializer.expression) && d.initializer.expression.text === 'assertExchangeRelease'));
+      expect(at, `${file}: ${fn} declares release = assertExchangeRelease(...) in its own body`).toBeGreaterThan(-1);
+      const hasAwait = (n: ts.Node): boolean => ts.isAwaitExpression(n) || (!ts.isFunctionLike(n) && (ts.forEachChild(n, hasAwait) ?? false));
+      expect(body.slice(0, at).some(hasAwait), `${file}: ${fn} awaits before the release check`).toBe(false);
+      const callerReads: string[] = [];
+      const visit = (n: ts.Node, inCheck: boolean) => {
+        if (ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'args' && ['chainId', 'exchange'].includes(n.name.text) && !inCheck) callerReads.push(n.getText(sf));
+        ts.forEachChild(n, (c) => visit(c, inCheck || c === body[at]));
+      };
+      for (const st of body) visit(st, st === body[at]);
+      expect(callerReads, `${file}: ${fn} reads the caller's chain or exchange outside the release check`).toEqual([]);
     }
   });
 

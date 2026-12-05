@@ -91,7 +91,7 @@ export async function signOrderForWallet(args: {
   }
 
   const account = args.account;
-  const chainId = args.chainId;
+  const chainId = release.chainId; // equal to the connected chain: assertExchangeRelease refused any other
   // Subscribed before the first await, so no change between here and the end of the call is missed.
   let moved = false;
   const unwatch = args.watch(() => {

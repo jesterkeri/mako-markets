@@ -102,6 +102,10 @@ export function markEmbeddedSignerUnavailable(): void {
 function fail(kind: "missing" | "unavailable"): void {
   active = null;
   failure = kind;
+  // The session has no usable signer now, as after a sign-out: a signature already being made with the key it had
+  // is refused when it returns (adversary on 6f4ee05: the old key's order signature was handed back).
+  signInGeneration += 1;
+  lastRegistered = null;
   // A signature already waiting gets the same answer now, not a "still loading" timeout later.
   const pending = waiters;
   waiters = [];
