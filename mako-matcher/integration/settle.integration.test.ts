@@ -1,7 +1,8 @@
 // The settler's own encode, simulate, estimate, send, receipt and trace code against a REAL node: anvil in Monad
 // mode with MakoOutcomeExchangeV1 deployed from the mako-contracts checkout at the recorded commit (USDC is the
 // contract's own test token). It covers one settled direct match, one InsufficientCash found in simulation
-// (dropped, not counted), and one revert in a SENT transaction whose error is read from debug_traceTransaction.
+// (dropped, not counted), one revert in a SENT transaction whose error is read from debug_traceTransaction, and a
+// pending call past its orders' expiry replaced at a fee the node accepts (Codex MATCHER R11 F1).
 //
 //   pnpm test:integration        (skips, saying why, when anvil or the checkout is missing; CI does not run it)
 //
@@ -95,7 +96,7 @@ describe.skipIf(reason !== null)('the settler against a real node (anvil, Monad 
   }
   const direct = (taker: Rec, maker: Rec): WireProposal => ({ kind: 'direct', marketId: '1', taker, makers: [maker], fills: [maker.order.size], takerFill: maker.order.size });
 
-  function settler(sql: SqlStorage, beforeBroadcast?: () => Promise<void>) {
+  function settler(sql: SqlStorage, beforeBroadcast?: () => Promise<void>, now: () => number = () => Date.now()) {
     const outcomes: Outcome[] = [];
     const alerts: string[] = [];
     const chain = {
@@ -112,7 +113,7 @@ describe.skipIf(reason !== null)('the settler against a real node (anvil, Monad 
       sql,
       chain,
       verifyChain: async () => undefined,
-      now: () => Date.now(),
+      now,
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       sender: OPERATOR.address.toLowerCase() as Hex,
       signRaw: (tx) => OPERATOR.signTransaction({ type: 'eip1559', value: 0n, ...tx }),
@@ -332,5 +333,41 @@ describe.skipIf(reason !== null)('the settler against a real node (anvil, Monad 
       expect((await view(r, twin)).plan.refusal).toMatchObject({ code: 'unsupported_wallet' });
       expect(await isValidOrderSignature(chain, tupleOf(r), twin)).toEqual({ kind: 'invalid' });
     });
+  });
+
+  it('a pending call past its orders\' expiry is replaced at a fee the node accepts, and its orders go back (Codex R11 F1)', async () => {
+    const sql = fresh();
+    let shift = 0;
+    const { s, outcomes, alerts } = settler(sql, undefined, () => Date.now() + shift);
+    const sell = await order(MAKER, { isBuy: false, price: 55 });
+    const buy = await order(TAKER, { isBuy: true, price: 60 });
+    const before = await position(TAKER);
+    // The node keeps the call pending: no block is mined until the test mines one.
+    await jsonRpc(anvil.url, 'evm_setAutomine', [false]);
+    try {
+      await s.submit(direct(buy, sell));
+      for (let i = 0; i < 4 && q(sql, "SELECT hash FROM send_log WHERE status = 'sent'").length === 0; i++) await s.run();
+      const sent = q(sql, "SELECT hash FROM send_log WHERE status = 'sent'")[0]?.hash as Hex;
+      expect(sent, 'the call was sent').toBeDefined();
+      expect((await pub.getTransaction({ hash: sent })).blockNumber, 'the node holds it, pending').toBeNull();
+      shift = 3_600_000; // the settler's clock passes both orders' expiry (block time + 3600 s)
+      await s.run();
+      expect(alerts).toContain('rebroadcast_replaced');
+      expect(alerts, 'the node refused the replacement').not.toContain('broadcast_unconfirmed');
+      const rep = q(sql, "SELECT hash FROM send_log WHERE status = 'replacement'")[0]?.hash as Hex;
+      expect(rep, 'the replacement was logged').toBeDefined();
+      await jsonRpc(anvil.url, 'evm_mine', []);
+      expect((await pub.getTransactionReceipt({ hash: rep })).status, 'the replacement took the nonce').toBe('success');
+      await expect(pub.getTransactionReceipt({ hash: sent }), 'the original never mined').rejects.toThrow();
+      for (let i = 0; i < 8 && outcomes.length === 0; i++) {
+        shift += 130_000; // past STRAND_WAIT_MS between looks
+        await s.run();
+      }
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0].applied, 'nothing settled').toBeUndefined();
+      expect(await position(TAKER)).toBe(before);
+    } finally {
+      await jsonRpc(anvil.url, 'evm_setAutomine', [true]);
+    }
   });
 });

@@ -131,6 +131,21 @@ approved. These are left out on purpose:
   that market until a person restarts it.
 - The nonce is the larger of the node's pending count and the log's next nonce. A transaction whose nonce is passed
   with no receipt is "stranded": its whole reservation stays counted and its orders go back to the book.
+- Recovery of a call the node still holds (visible by hash, no receipt, nonce unused) applies the same deadline,
+  trading-close and pause checks as one the node lost: past a deadline, a zero-value self-transfer at the same nonce is
+  logged ('replacement', reserved 0) then broadcast, at most once per `STRAND_WAIT_MS`. Neither transaction is believed
+  to have lost until a receipt exists for that nonce: the marks stay held, nothing is reported, a late receipt for the
+  original applies its real result, and a nonce passed with no receipt for it strands it as above.
+- A simulated drop that rests on state a lagging node can show wrongly (cash, shares, role, signature, a wallet's code or
+  trace) needs two sightings of the same failure for the same order within 10 minutes. A contrary look ends the earlier
+  sighting: a simulation that would not revert clears the markers of the orders in that call (and only those), a wallet
+  read as supported clears its 'lost' marker, a trace without outside code clears its 'trace_outsider' marker, and a
+  nonce read as unused restarts the strand wait.
+- A match that reverts `Overfill(<hash>)` does not delete the order on the revert's word. The settler reads the order's
+  fill from the chain: cancelled, filled, or fewer than 10 shares left (plan 2) drops it as before; a valid remainder is
+  reported as `reconcile` (the chain's total fill), and the market moves its book to it when the book is behind (the
+  settler's storage was lost after a fill settled), or drops the order when the book was not behind. An unreadable chain
+  keeps the order and the match goes back.
 - A party whose check frame is missing from the simulation trace holds the match (it cannot be verified).
 - The settler needs `PRIMARY_RPC_URL` (traces); the public RPC alone is not enough for it.
 

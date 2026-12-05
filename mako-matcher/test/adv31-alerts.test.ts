@@ -18,6 +18,8 @@ describe('adversary R31: every order-dropping row of the 6.2 revert table that s
     it(`${row.name} found in the simulation`, async () => {
       await withSettler(async (sql, r, mk) => {
         r.w.sim = () => ({ revert: { name: row.name, args: row.args } });
+        // setup change (Codex R11, suspicion 4): an Overfill drop stands when the chain shows no valid remainder
+        if (row.name === 'Overfill') r.w.orders.set(M, { filled: BigInt(P.makers[0].order.size), cancelled: false });
         await drive(mk(sql), DIRECT());
         // spec change (adversary R44): a simulated PartyRefused drop stands on the second sighting
         if (row.name === 'PartyRefused') await drive(mk(sql), DIRECT());
@@ -28,6 +30,7 @@ describe('adversary R31: every order-dropping row of the 6.2 revert table that s
     it(`${row.name} found in a sent transaction`, async () => {
       await withSettler(async (sql, r, mk) => {
         r.w.onSend = () => ({ revert: { name: row.name, args: row.args } });
+        if (row.name === 'Overfill') r.w.orders.set(M, { filled: BigInt(P.makers[0].order.size), cancelled: false }); // setup change (Codex R11, suspicion 4)
         await drive(mk(sql), DIRECT());
         expect(r.outcomes[0].body.dropped).toHaveLength(1);
         expect(r.alerts).not.toEqual([]);

@@ -22,6 +22,7 @@ import {
   readFunderCap,
   readIsOperator,
   readMakerNonce,
+  readOrderStates,
   readPaused,
   traceCall,
   traceTransaction,
@@ -172,6 +173,15 @@ export class Settler {
     this.setMeta(key, String(now));
     return false;
   }
+  /// A look that contradicts an earlier failure sighting ends it (Codex MATCHER R11 F2): two failures with a clean look
+  /// between them are not a continuing defect. Only the named orders' markers go; other orders' pending first
+  /// sightings stay. `except` keeps one reason (the trace-outsider sighting is judged by a different look).
+  private clearSightings(hashes: Hex[], except?: string) {
+    for (const h of hashes) {
+      const prefix = `sim_drop:${h}:`;
+      this.d.sql.exec(`DELETE FROM meta WHERE substr(k, 1, ?) = ? AND k <> ?`, prefix.length, prefix, except ? prefix + except : '');
+    }
+  }
   private today(): string {
     return utcDay(this.d.now());
   }
@@ -285,6 +295,7 @@ export class Settler {
     this.d.sql.exec(`INSERT INTO outbox (market_id, body) VALUES (?, ?)`, p.marketId, JSON.stringify(body));
     this.d.sql.exec(`DELETE FROM pending`);
     this.d.sql.exec(`DELETE FROM in_flight`);
+    this.d.sql.exec(`DELETE FROM meta WHERE k LIKE 'replace_tried:%'`);
   }
 
   /// Set once, when this storage first reports. Outbox ids restart at 1 if the settler's storage is ever lost; a
@@ -399,7 +410,11 @@ export class Settler {
         const single = await getStorageAt(d.chain, r.order.maker, `0x${'0'.repeat(64)}`);
         const handler = await getStorageAt(d.chain, r.order.maker, FALLBACK_HANDLER_SLOT);
         if (classifyCode(code) !== 'contract' || !isSupportedSafe(code, single, handler)) lost.push(r);
-        else supported.add(r.order.maker);
+        else {
+          supported.add(r.order.maker);
+          // read supported now: an earlier 'lost' sighting is contradicted (the trace sighting is judged by the trace)
+          this.d.sql.exec(`DELETE FROM meta WHERE k = ?`, `sim_drop:${r.hash}:unsupported_wallet`);
+        }
       }
       if (lost.length) {
         // A node before a Safe's deployment answers no code: a wallet is lost only on a second sighting (R46). Every lost
@@ -422,6 +437,9 @@ export class Settler {
       const rev = topRevert(trace);
       if (rev) return this.onRevert(p, rev, { sent: false, data, dropped });
       this.d.sql.exec(`DELETE FROM meta WHERE k = 'insufficient_gas_streak'`); // "in a row": a clean simulation ends it
+      // The call would not revert, so no party of it is failing on this state: earlier failure sightings of these orders
+      // end here (the trace-outsider ones are judged below, by what this trace shows for each party).
+      this.clearSightings(hexes(p), 'trace_outsider');
 
       // Every frame inside each contract party's check frame ran only allowlisted code.
       const frames = checkFrames(trace, d.chain.exchange, contract.map((r) => r.order.maker));
@@ -431,6 +449,7 @@ export class Settler {
         if (!f) return this.hold(p0, 'check_frame_missing', `the trace shows no signature check for ${r.order.maker}; the match is held`, dropped);
         if (outsiders(f, r.order.maker).length > 0) bad.push(r);
       }
+      this.clearSightings(contract.filter((r) => !bad.includes(r)).map((r) => r.hash));
       if (bad.length) {
         // The wallets read supported at the latest block, so outside code in a lagging node's trace is older state: a
         // party is dropped only on a second sighting (R46), and every one this trace shows is noted at once.
@@ -562,24 +581,42 @@ export class Settler {
       return;
     }
     if ((await getNonce(d.chain, row.sender, 'latest')) > BigInt(row.nonce)) return this.strand(row, p, 'its nonce passed it with no receipt (replaced)');
-    if ((await getTxInput(d.chain, row.hash)) === null) {
-      // Logged but not known to the node: the same signed bytes go out again (same hash, same nonce), unless they would
-      // now revert for a reason the settler can see: a deadline within EXPIRY_MARGIN_S by its own clock, the exchange
-      // paused, or its key no longer an operator (adversary R38: the first broadcast failed and the node came back
-      // later). Then a zero-value transfer to itself takes that nonce instead, so the call can never mine; the nonce
-      // passing with no receipt for the logged hash strands it on a later tick and its orders go back.
-      // The chain reads first, the clock after them: no await sits between the clock check and the broadcast below
-      // (adversary R44: the deadline was checked, then two slow reads ran, and the call went out expired).
-      const stopped = (await readPaused(d.chain)) || !(await readIsOperator(d.chain, row.sender));
-      const lateS = BigInt(Math.floor(d.now() / 1000) + EXPIRY_MARGIN_S);
-      const doomed =
-        stopped ||
-        (p.tradingClose !== undefined && lateS >= BigInt(p.tradingClose)) ||
-        allRecs(p).some((x) => BigInt(x.order.expiration) <= lateS);
+    // The nonce reads as unused now: an earlier "passed" sighting (a node that was ahead) is contradicted, so the strand
+    // wait starts over if it passes again (Codex MATCHER R11 F2, same rule as the simulation sightings).
+    this.d.sql.exec(`DELETE FROM meta WHERE k LIKE 'strand_seen:%'`);
+    const known = (await getTxInput(d.chain, row.hash)) !== null;
+    // Logged but not known to the node: the same signed bytes go out again (same hash, same nonce), unless they would
+    // now revert for a reason the settler can see: a deadline within EXPIRY_MARGIN_S by its own clock, the exchange
+    // paused, or its key no longer an operator (adversary R38: the first broadcast failed and the node came back
+    // later). Then a zero-value transfer to itself takes that nonce instead, so the call can never mine; the nonce
+    // passing with no receipt for the logged hash strands it on a later tick and its orders go back.
+    // The same check runs when the node still HAS the call (Codex MATCHER R11 F1): a pending call that ages past an
+    // expiry or the close would otherwise be polled until it mines and reverts at the operator's cost. The replacement
+    // is then only an attempt: until a receipt exists for that nonce neither transaction is known to have won, so the
+    // marks stay held and nothing is reported. A late receipt for the original is applied as it is (onReceipt, at the
+    // top of every recovery); the nonce passing with no receipt for it strands it (strand).
+    // The chain reads first, the clock after them: no await sits between the clock check and the broadcast below
+    // (adversary R44: the deadline was checked, then two slow reads ran, and the call went out expired).
+    const stopped = (await readPaused(d.chain)) || !(await readIsOperator(d.chain, row.sender));
+    const lateS = BigInt(Math.floor(d.now() / 1000) + EXPIRY_MARGIN_S);
+    const doomed =
+      stopped ||
+      (p.tradingClose !== undefined && lateS >= BigInt(p.tradingClose)) ||
+      allRecs(p).some((x) => BigInt(x.order.expiration) <= lateS);
+    // A pending call is replaced at most once per STRAND_WAIT_MS, so a call the node keeps costs no broadcast every
+    // tick. A call the node does not know keeps its own every-tick re-broadcast.
+    const tryKey = `replace_tried:${row.hash}`;
+    const tried = this.meta(tryKey);
+    const bounded = known && doomed && tried !== null && d.now() - Number(tried) < STRAND_WAIT_MS;
+    if (!known || (doomed && !bounded)) {
       try {
         let raw = row.raw;
         if (doomed) {
-          const fee = BigInt(row.max_fee);
+          // Both fees 12.5% above the logged call's max fee (+1 wei): a node that still holds the call accepts a
+          // same-nonce replacement only with both fees raised by at least 10% ("replacement transaction underpriced",
+          // proven on anvil; integration/r11-replace.integration.test.ts). It costs at most 21,000 gas at that fee, far
+          // under the logged call's reservation, which stays counted.
+          const fee = (BigInt(row.max_fee) * 9n) / 8n + 1n;
           raw = await d.signRaw({ chainId: d.chain.chainId, nonce: row.nonce, gas: 21_000n, maxFeePerGas: fee, maxPriorityFeePerGas: fee, to: row.sender, data: '0x' });
           // Logged before it is broadcast, like every transaction the key signs (plan 6.3; adversary R42). Reserved 0:
           // it shares the logged call's nonce, so only one of the two can mine, and that call's reservation stays
@@ -588,6 +625,7 @@ export class Settler {
             `INSERT OR IGNORE INTO send_log (hash, sender, nonce, gas_limit, max_fee, reserved, charge, utc_day, market_id, status, at) VALUES (?, ?, ?, '21000', ?, '0', NULL, ?, ?, 'replacement', ?)`,
             keccak256(raw), row.sender, row.nonce, fee.toString(), row.utc_day, row.market_id, d.now(),
           );
+          if (known) this.setMeta(tryKey, String(d.now()));
           this.alertOnce('rebroadcast_replaced', `the logged call ${row.hash} would now revert; a zero-value transfer takes its nonce and its orders go back`);
         }
         this.spent++;
@@ -739,8 +777,39 @@ export class Settler {
       case 'OrderCancelled':
         drop(hash, 'cancelled');
         return done();
+      case 'Overfill': {
+        // After the settler lost its storage, the market's book can be behind the chain: a fill settled and its outcome
+        // never came, so the match asks for more than the order has left. Dropping on that word would delete an order
+        // with a valid remainder (Codex MATCHER R11, suspicion 4). The order's fill is read from the chain first. A
+        // remainder is valid when it is zero-free and not 1 to 9 shares (plan 2: no fill leaves 1 to 9 shares); the market
+        // moves its book to the chain's fill (`reconcile`) and keeps the order, or drops it when the book was not behind.
+        // Cancelled, filled or an invalid remainder: dropped as the table says. An unreadable chain keeps the order.
+        const rec = hash ? this.owner(p, hash) : undefined;
+        if (!hash || !rec) {
+          drop(hash, 'overfill');
+          this.d.alert('match_order_dropped', `${name} ${hash ?? '(no hash)'}: a matcher error; the order is dropped`);
+          return done();
+        }
+        let c: { filled: bigint; cancelled: boolean } | undefined;
+        try {
+          c = (await readOrderStates(this.d.chain, [hash], 1)).get(hash);
+        } catch {
+          c = undefined;
+        }
+        if (!c) {
+          this.alertOnce('overfill_unverified', 'a match reverted Overfill and the order could not be read from the chain; the order is kept and the match goes back');
+          return done();
+        }
+        const left = BigInt(rec.order.size) - c.filled;
+        if (c.cancelled || left < MIN_RESTING_SIZE) {
+          drop(hash, 'overfill');
+          this.d.alert('match_order_dropped', `${name} ${hash}: a matcher error; the order is dropped`);
+          return done();
+        }
+        this.alertOnce('overfill_reconciled', `a match reverted Overfill for ${hash}; the chain shows ${c.filled} filled with a valid remainder, so the book is moved to it`);
+        return done({ reconcile: [{ hash, filled: c.filled.toString() }] });
+      }
       case 'Expired':
-      case 'Overfill':
       case 'PartyRefused':
         if (name === 'PartyRefused' && !confirmed(hash)) return done();
         // plan 6.2: drops that order and alerts (a matcher error; adversary R31)
