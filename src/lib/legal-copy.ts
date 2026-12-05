@@ -7,6 +7,7 @@
 // "we / our / us / team" (the brand speaks as Mako Market or to "you"), brand singular.
 
 import { MIN_CREATOR_SEED_USDC_BASE, SPONSOR_CAP_PER_USER_PER_DAY } from './aa-constants';
+import { ROUNDS_PAUSED } from './rounds-status';
 
 export type LegalTab = 'terms' | 'privacy' | 'risk';
 
@@ -60,7 +61,10 @@ export const LEGAL_DOCS: Readonly<Record<LegalTab, LegalDoc>> = {
     sections: [
       {
         h: 'What Mako Market is',
-        p: 'A prediction market. You bet test USDC on YES or NO in a pool: a question about a football match, a basketball game, a price, or a house question that Mako Market sets. Rounds is paused: no new rounds open, and rounds already open still settle and pay out.',
+        p: 'A prediction market. You bet test USDC on YES or NO in a pool: a question about a football match, a basketball game, a price, or a house question that Mako Market sets. ' +
+          (ROUNDS_PAUSED
+            ? 'Rounds is paused: no new rounds open, and rounds already open still settle and pay out.'
+            : 'You can also call BTC UP or DOWN in a 15-minute round, settled on Chainlink prices.'),
       },
       {
         h: 'Your account',
