@@ -48,33 +48,70 @@ const parse = (t: string, path: string) => ts.createSourceFile(path, t, ts.Scrip
 function code(t: string, path = 'file.ts'): string {
   return printer.printFile(parse(t, path));
 }
-/// The module specifiers a file loads: static import and export-from, import() and require() with a literal.
+const isLoadCall = (n: ts.Node): n is ts.CallExpression =>
+  ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require'));
+/// The module specifiers a file loads: static import and export-from, and import() and require() whose argument folds
+/// to a string (adversary on 3fc130c: import('./x.' + 'test') passed). A load that does not fold is listed by
+/// `unfoldedLoads` and pinned below.
 function specifiers(sf: ts.SourceFile): string[] {
   const out: string[] = [];
+  const consts = constsOf(sf);
   const visit = (n: ts.Node) => {
     if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) out.push(n.moduleSpecifier.text);
     if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference) && ts.isStringLiteral(n.moduleReference.expression)) out.push(n.moduleReference.expression.text);
-    if (ts.isCallExpression(n) && n.arguments.length > 0 && ts.isStringLiteralLike(n.arguments[0])) {
-      if (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require')) out.push(n.arguments[0].text);
+    if (isLoadCall(n) && n.arguments.length > 0) {
+      const v = fold(n.arguments[0], consts);
+      if (v !== null) out.push(v);
     }
     ts.forEachChild(n, visit);
   };
   visit(sf);
   return out;
 }
-/// A string expression's value when it is built only from literals (`+` chains, templates), else null.
-function fold(n: ts.Expression): string | null {
+/// import() and require() calls whose module cannot be read from the source.
+function unfoldedLoads(sf: ts.SourceFile): string[] {
+  const out: string[] = [];
+  const consts = constsOf(sf);
+  const visit = (n: ts.Node) => {
+    if (isLoadCall(n) && (n.arguments.length === 0 || fold(n.arguments[0], consts) === null)) out.push(n.getText(sf));
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+type Consts = Map<string, ts.Expression | null>;
+/// Every `const name = <expression>` in a file, by name; a name declared more than once maps to null (not resolved).
+function constsOf(sf: ts.SourceFile): Consts {
+  const out: Consts = new Map();
+  const visit = (n: ts.Node) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && ts.isVariableDeclarationList(n.parent) && n.parent.flags & ts.NodeFlags.Const) {
+      out.set(n.name.text, out.has(n.name.text) ? null : n.initializer);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+/// A string expression's value when it is built only from literals (`+` chains, templates) and the file's own consts
+/// of such values, else null (adversary on 3fc130c: `const key = 'request'; provider[key](...)` passed).
+function fold(n: ts.Expression, consts: Consts = new Map(), depth = 0): string | null {
+  if (depth > 16) return null;
+  const f = (e: ts.Expression) => fold(e, consts, depth + 1);
   if (ts.isStringLiteralLike(n)) return n.text;
-  if (ts.isParenthesizedExpression(n)) return fold(n.expression);
+  if (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n)) return f(n.expression);
+  if (ts.isIdentifier(n)) {
+    const init = consts.get(n.text);
+    return init ? f(init) : null;
+  }
   if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    const l = fold(n.left);
-    const r = l === null ? null : fold(n.right);
+    const l = f(n.left);
+    const r = l === null ? null : f(n.right);
     return l === null || r === null ? null : l + r;
   }
   if (ts.isTemplateExpression(n)) {
     let t = n.head.text;
     for (const span of n.templateSpans) {
-      const v = fold(span.expression);
+      const v = f(span.expression);
       if (v === null) return null;
       t += v + span.literal.text;
     }
@@ -87,9 +124,10 @@ function fold(n: ts.Expression): string | null {
 /// of the printed source). Each is appended quoted, so the pins below match it as a literal.
 function literalValues(sf: ts.SourceFile): string[] {
   const out: string[] = [];
+  const consts = constsOf(sf);
   const visit = (n: ts.Node) => {
     if (ts.isStringLiteralLike(n) || ts.isBinaryExpression(n) || ts.isTemplateExpression(n)) {
-      const v = fold(n as ts.Expression);
+      const v = fold(n as ts.Expression, consts);
       if (v !== null) out.push(v);
     }
     ts.forEachChild(n, visit);
@@ -144,6 +182,28 @@ const EXPECTED_RPC_METHODS = [
 ];
 
 /// Imports that leave src/ and scripts/: one, a test-runner config (it configures vitest and holds no app code).
+/// import() and require() calls whose module is not in the source (the pin below). Both in a dev-only browser test
+/// harness that loads Playwright and esbuild by path; nothing in the app imports it.
+const EXPECTED_UNFOLDED_LOADS = [
+  "src/browser-tests/intel-strip-harness.ts: require(PW)",
+  "src/browser-tests/intel-strip-harness.ts: require(require.resolve('esbuild', { paths: [require.resolve('vite')] }))",
+];
+/// Every wagmi import whose name signs or sends, by file (the pin below). External wallets only: useSignMessage for
+/// SIWE sign-in, admin login and the wallet prompt; useSignTypedData for the wallet order signer (plan 8.2);
+/// useWriteContract for the user's own wallet transactions (bets, claims, pools, rounds, sends, private markets).
+const EXPECTED_WAGMI_SIGNING = [
+  'src/components/AdminLogin.tsx: wagmi useSignMessage',
+  'src/components/profile/WalletSignInPrompt.tsx: wagmi useSignMessage',
+  'src/components/signin/SignInDialog.tsx: wagmi useSignMessage',
+  'src/lib/hooks.ts: wagmi useWriteContract',
+  'src/lib/private-markets/use-create-market.ts: wagmi useWriteContract',
+  'src/lib/private-markets/use-pm-bet-stake.ts: wagmi useWriteContract',
+  'src/lib/private-markets/use-pm-single-arg-action.ts: wagmi useWriteContract',
+  'src/lib/use-pool-tx.ts: wagmi useWriteContract',
+  'src/lib/use-round-tx.ts: wagmi useWriteContract',
+  'src/lib/use-wallet-send.ts: wagmi useWriteContract',
+  'src/lib/wallet-order-signer.ts: wagmi useSignTypedData',
+];
 const EXPECTED_OUTSIDE_ROOTS = ['src/lib/__chromium__/vitest.config.ts -> ../../../vitest.config'];
 
 /// Wallet signing and sending members (and provider `.request`) in every production module, one entry per use, each
@@ -174,6 +234,8 @@ const EXPECTED_WALLET_MEMBERS = [
   'src/lib/private-markets/use-pm-bet-stake.ts: .request', // viem simulateContract's result (sim.request)
   'src/lib/private-markets/use-pm-bet-stake.ts: .request',
   'src/lib/private-markets/use-pm-single-arg-action.ts: .request', // viem simulateContract's result (sim.request)
+  'src/lib/privy-config-check.ts: .ethereum', // Privy app settings' embedded_wallets.ethereum (create_on_login), not a provider
+  'src/lib/privy-config-check.ts: .ethereum',
   'src/lib/sentry-options.ts: .request', // Sentry's event.request, scrubbed before sending
   'src/lib/sentry-options.ts: .request',
   'src/lib/sentry-options.ts: .request',
@@ -334,23 +396,25 @@ describe('the embedded wallet signs and exports only from the listed modules (it
     // (adversary on b5658b3: usePrivy().sendTransaction, usePrivy().signMessage and wallet.sign(m) added to
     // PrivyAuth.tsx passed). Read from the syntax tree (member accesses and destructured names), so prose such as
     // "sign in" is not counted.
-    const MEMBERS = new Set(['sign', 'signMessage', 'signTransaction', 'sendTransaction', 'signTypedData', 'signAuthorization', 'sign7702Authorization', 'signRawHash', 'signHash', 'exportWallet', 'getEthereumProvider', 'request']);
+    // `ethereum` and `getProvider` too: an injected wallet's provider or a connector's (adversary on 3fc130c).
+    const MEMBERS = new Set(['sign', 'signMessage', 'signTransaction', 'sendTransaction', 'signTypedData', 'signAuthorization', 'sign7702Authorization', 'signRawHash', 'signHash', 'exportWallet', 'getEthereumProvider', 'request', 'ethereum', 'getProvider']);
     // Every production module, not only the Privy ones (adversary on 601be17: a helper in PrivyAuth.tsx returned the
     // wallet and a new file called .sign on it). `.request` is counted too: it is how a provider is asked anything.
     const seen: string[] = [];
     for (const f of FILES) {
       const sf = parse(f.text, f.path);
+      const consts = constsOf(sf);
       const visit = (n: ts.Node) => {
         if (ts.isPropertyAccessExpression(n) && MEMBERS.has(n.name.text)) seen.push(`${f.path}: .${n.name.text}`);
         // Computed names built only from literals count too ('sign' + 'Message', `sign${'Message'}`), in member access
         // and in destructuring ({ 'signMessage': s }, { ['sign' + 'Message']: s }) (adversary on 867c85b).
         if (ts.isElementAccessExpression(n)) {
-          const v = fold(n.argumentExpression);
+          const v = fold(n.argumentExpression, consts);
           if (v !== null && MEMBERS.has(v)) seen.push(`${f.path}: .${v}`);
         }
         if (ts.isBindingElement(n)) {
           const key = n.propertyName ?? n.name;
-          const v = ts.isIdentifier(key) || ts.isStringLiteralLike(key) ? key.text : ts.isComputedPropertyName(key) ? fold(key.expression) : null;
+          const v = ts.isIdentifier(key) || ts.isStringLiteralLike(key) ? key.text : ts.isComputedPropertyName(key) ? fold(key.expression, consts) : null;
           if (v !== null && MEMBERS.has(v)) seen.push(`${f.path}: { ${v} }`);
         }
         ts.forEachChild(n, visit);
@@ -389,6 +453,43 @@ describe('the embedded wallet signs and exports only from the listed modules (it
       }
     }
     expect(bad.sort()).toEqual(EXPECTED_OUTSIDE_ROOTS);
+  });
+
+  it('every import() and require() names its module in the source, apart from the listed dev harness', () => {
+    // Why: a load whose module is computed at run time is outside every pin above (adversary on 3fc130c).
+    const seen = FILES.flatMap((f) => unfoldedLoads(parse(f.text, f.path)).map((t) => `${f.path}: ${t}`)).sort();
+    expect(seen).toEqual(EXPECTED_UNFOLDED_LOADS);
+  });
+
+  it('wagmi: signing and sending imports appear only where listed, by name; no namespace, default or re-export', () => {
+    // Why: a connected wallet signs or sends through wagmi with no method string (adversary on 3fc130c: signMessage
+    // from 'wagmi/actions' and `import * as wagmi` passed the named-import regexes).
+    const SIGNING = /sign|send|write|deploy|walletclient|connectorclient/i;
+    const seen: string[] = [];
+    for (const f of FILES) {
+      const sf = parse(f.text, f.path);
+      const visit = (n: ts.Node) => {
+        if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) && /^(wagmi|@wagmi\/)/.test(n.moduleSpecifier.text)) {
+          const from = n.moduleSpecifier.text;
+          if (ts.isExportDeclaration(n)) seen.push(`${f.path}: ${from} re-export`);
+          else {
+            const c = n.importClause;
+            if (c?.name) seen.push(`${f.path}: ${from} default import`);
+            if (c?.namedBindings && ts.isNamespaceImport(c.namedBindings)) seen.push(`${f.path}: ${from} namespace import`);
+            if (c?.namedBindings && ts.isNamedImports(c.namedBindings)) {
+              for (const e of c.namedBindings.elements) {
+                const name = (e.propertyName ?? e.name).text;
+                if (SIGNING.test(name)) seen.push(`${f.path}: ${from} ${name}`);
+              }
+            }
+          }
+        }
+        if (isLoadCall(n) && n.arguments.length > 0 && /^(wagmi|@wagmi\/)/.test(fold(n.arguments[0], constsOf(sf)) ?? '')) seen.push(`${f.path}: dynamic load of wagmi`);
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+    }
+    expect(seen.sort()).toEqual(EXPECTED_WAGMI_SIGNING);
   });
 
   it('every order-signing path asserts the exchange release record first', () => {
