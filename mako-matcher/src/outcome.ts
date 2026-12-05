@@ -11,6 +11,10 @@ export interface Outcome {
   applied?: { hash: Hex; fill: string }[];
   /// Orders to remove, with the reason (`nonce` also removes the maker's older-nonce orders).
   dropped?: { hash: Hex; reason: string }[];
+  /// Orders the chain shows filled to `filled` (a total, in base units) that a match reverted `Overfill` for, with a valid
+  /// remainder left (Codex MATCHER R11, suspicion 4). A book BEHIND that total (settler storage was lost after a fill
+  /// settled) moves to it and keeps the order; a book not behind it had a real matcher error, and the order is dropped.
+  reconcile?: { hash: Hex; filled: string }[];
   /// Accounts the settlement refused for the UTC day. Reported by the settler; the market neither parses nor applies it: every market drops refused accounts' orders
   /// from the settler's dated rows (syncRefusals), scoped to the refusal's day. Applying it here would also delete an
   /// order booked after that day when the outcome is delivered late (adversary R16), and a malformed value would block
@@ -51,6 +55,14 @@ export function parseOutcome(b: unknown): Outcome | null {
       out.dropped.push({ hash: d.hash as Hex, reason: d.reason.slice(0, 60) });
     }
   }
+  if (o.reconcile !== undefined) {
+    if (!Array.isArray(o.reconcile)) return null;
+    out.reconcile = [];
+    for (const a of o.reconcile as { hash?: unknown; filled?: unknown }[]) {
+      if (typeof a?.hash !== 'string' || !HEX32.test(a.hash) || typeof a.filled !== 'string' || !/^(0|[1-9][0-9]*)$/.test(a.filled)) return null;
+      out.reconcile.push({ hash: a.hash as Hex, filled: a.filled });
+    }
+  }
   if (o.closed !== undefined) out.closed = o.closed === true;
   if (typeof o.stopMarket === 'string') out.stopMarket = o.stopMarket.slice(0, 120);
   return out;
@@ -65,6 +77,12 @@ export function applyOutcome(sql: SqlStorage, o: Outcome, alert: Alert, now: num
   const [epoch, n] = o.id.split('-');
   if (sql.exec(`INSERT INTO outcomes_seen (epoch, n) VALUES (?, ?) ON CONFLICT (epoch) DO UPDATE SET n = excluded.n WHERE excluded.n > n`, epoch, Number(n)).rowsWritten === 0) return;
   for (const a of o.applied ?? []) applyFill(sql, a.hash, BigInt(a.fill), now);
+  for (const c of o.reconcile ?? []) {
+    const ord = getOrder(sql, c.hash);
+    if (!ord) continue;
+    if (BigInt(c.filled) > ord.filled) applyFill(sql, c.hash, BigInt(c.filled) - ord.filled, now);
+    else deleteByHash(sql, c.hash);
+  }
   for (const d of o.dropped ?? []) {
     const ord = getOrder(sql, d.hash);
     deleteByHash(sql, d.hash);

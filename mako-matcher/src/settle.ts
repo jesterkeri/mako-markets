@@ -22,6 +22,7 @@ import {
   readFunderCap,
   readIsOperator,
   readMakerNonce,
+  readOrderStates,
   readPaused,
   traceCall,
   traceTransaction,
@@ -772,8 +773,39 @@ export class Settler {
       case 'OrderCancelled':
         drop(hash, 'cancelled');
         return done();
+      case 'Overfill': {
+        // After the settler lost its storage, the market's book can be behind the chain: a fill settled and its outcome
+        // never came, so the match asks for more than the order has left. Dropping on that word would delete an order
+        // with a valid remainder (Codex MATCHER R11, suspicion 4). The order's fill is read from the chain first. A
+        // remainder is valid when it is zero-free and not 1 to 9 shares (plan 2: no fill leaves 1 to 9 shares); the market
+        // moves its book to the chain's fill (`reconcile`) and keeps the order, or drops it when the book was not behind.
+        // Cancelled, filled or an invalid remainder: dropped as the table says. An unreadable chain keeps the order.
+        const rec = hash ? this.owner(p, hash) : undefined;
+        if (!hash || !rec) {
+          drop(hash, 'overfill');
+          this.d.alert('match_order_dropped', `${name} ${hash ?? '(no hash)'}: a matcher error; the order is dropped`);
+          return done();
+        }
+        let c: { filled: bigint; cancelled: boolean } | undefined;
+        try {
+          c = (await readOrderStates(this.d.chain, [hash], 1)).get(hash);
+        } catch {
+          c = undefined;
+        }
+        if (!c) {
+          this.alertOnce('overfill_unverified', 'a match reverted Overfill and the order could not be read from the chain; the order is kept and the match goes back');
+          return done();
+        }
+        const left = BigInt(rec.order.size) - c.filled;
+        if (c.cancelled || left < MIN_RESTING_SIZE) {
+          drop(hash, 'overfill');
+          this.d.alert('match_order_dropped', `${name} ${hash}: a matcher error; the order is dropped`);
+          return done();
+        }
+        this.alertOnce('overfill_reconciled', `a match reverted Overfill for ${hash}; the chain shows ${c.filled} filled with a valid remainder, so the book is moved to it`);
+        return done({ reconcile: [{ hash, filled: c.filled.toString() }] });
+      }
       case 'Expired':
-      case 'Overfill':
       case 'PartyRefused':
         if (name === 'PartyRefused' && !confirmed(hash)) return done();
         // plan 6.2: drops that order and alerts (a matcher error; adversary R31)

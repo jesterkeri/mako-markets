@@ -119,6 +119,11 @@ approved. These are left out on purpose:
   sighting: a simulation that would not revert clears the markers of the orders in that call (and only those), a wallet
   read as supported clears its 'lost' marker, a trace without outside code clears its 'trace_outsider' marker, and a
   nonce read as unused restarts the strand wait.
+- A match that reverts `Overfill(<hash>)` does not delete the order on the revert's word. The settler reads the order's
+  fill from the chain: cancelled, filled, or fewer than 10 shares left (plan 2) drops it as before; a valid remainder is
+  reported as `reconcile` (the chain's total fill), and the market moves its book to it when the book is behind (the
+  settler's storage was lost after a fill settled), or drops the order when the book was not behind. An unreadable chain
+  keeps the order and the match goes back.
 - A party whose check frame is missing from the simulation trace holds the match (it cannot be verified).
 - The settler needs `PRIMARY_RPC_URL` (traces); the public RPC alone is not enough for it.
 

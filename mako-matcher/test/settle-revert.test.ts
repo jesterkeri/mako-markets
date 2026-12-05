@@ -63,6 +63,8 @@ describe('found in the simulation: nothing is sent, nothing is counted', () => {
     it(row.name, async () => {
       await withSettler(async (sql, r, mk) => {
         r.w.sim = () => ({ revert: { name: row.name, args: row.args } });
+        // setup change (Codex R11, suspicion 4): an Overfill drop stands when the chain shows no valid remainder
+        if (row.name === 'Overfill') r.w.orders.set(M, { filled: BigInt(P.makers[0].order.size), cancelled: false });
         // a nonce bump the latest block shows (adversary R43: the settler drops only on a confirmed bump)
         if (row.name === 'NonceMismatch') r.w.nonces.set(MAKER.toLowerCase() as Hex, 1n);
         // spec change (adversary R44): a simulated drop for cash, shares, position or role stands on the second sighting
@@ -116,6 +118,7 @@ describe('found in a SENT transaction: read from its own trace', () => {
     it(row.name, async () => {
       await withSettler(async (sql, r, mk) => {
         r.w.onSend = () => ({ revert: { name: row.name, args: row.args } });
+        if (row.name === 'Overfill') r.w.orders.set(M, { filled: BigInt(P.makers[0].order.size), cancelled: false }); // setup change (Codex R11, suspicion 4)
         await drive(mk(sql), DIRECT());
         expect(r.w.sent).toHaveLength(1);
         expectOutcome(r, row, true);
