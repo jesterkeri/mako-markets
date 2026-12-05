@@ -9,7 +9,7 @@
 
 import { useCallback } from 'react';
 import { useAccount, useConfig, usePublicClient, useSignTypedData } from 'wagmi';
-import { getAccount } from 'wagmi/actions';
+import { getAccount, watchAccount } from 'wagmi/actions';
 import type { Address, Hex } from 'viem';
 
 import { assertExchangeRelease } from './exchange-release-record';
@@ -74,6 +74,10 @@ export async function signOrderForWallet(args: {
   /// account or chain switch during the code read or the wallet prompt never hands back a signature for the old one
   /// (Codex ORDER_SIGNING R1 F2).
   current: () => { account: Address | undefined; chainId: number | undefined };
+  /// Subscribes to every connection change (account, chain, connection status) for the length of the call and
+  /// returns the unsubscribe. Any change at all voids the request, even one that comes back to the same account and
+  /// chain before a checkpoint (Codex ORDER_SIGNING R2 F2: A -> B -> A during the prompt returned A's signature).
+  watch: (onChange: () => void) => () => void;
 }): Promise<Hex> {
   // One copy of the fields, taken before any await: what is validated is what is hashed and signed.
   args = { ...args, order: { ...args.order } };
@@ -88,10 +92,27 @@ export async function signOrderForWallet(args: {
 
   const account = args.account;
   const chainId = args.chainId;
-  const changed = () => {
-    const now = args.current();
-    return !now.account || !sameAddress(now.account, account) || now.chainId !== chainId;
-  };
+  // Subscribed before the first await, so no change between here and the end of the call is missed.
+  let moved = false;
+  const unwatch = args.watch(() => {
+    moved = true;
+  });
+  try {
+    return await signWatched(args, account, release, () => {
+      const now = args.current();
+      return moved || !now.account || !sameAddress(now.account, account) || now.chainId !== chainId;
+    });
+  } finally {
+    unwatch();
+  }
+}
+
+async function signWatched(
+  args: Parameters<typeof signOrderForWallet>[0],
+  account: Address,
+  release: ReturnType<typeof assertExchangeRelease>,
+  changed: () => boolean,
+): Promise<Hex> {
   const refuseIfChanged = () => {
     if (changed()) throw new WalletOrderRefused('connection_changed', 'Your wallet changed while signing, so the order was not placed.');
   };
@@ -162,6 +183,8 @@ export function useWalletOrderSigner() {
           const now = getAccount(config);
           return { account: now.address, chainId: now.chainId };
         },
+        // wagmi fires this on any change to the account state (address, chain, status, connector).
+        watch: (onChange) => watchAccount(config, { onChange: () => onChange() }),
       }),
     [address, chainId, client, signTypedDataAsync, config],
   );

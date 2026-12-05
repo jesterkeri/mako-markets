@@ -44,6 +44,7 @@ describe('a wallet that is not connected is told so, not told to switch network'
         return '0x' as Hex;
       },
       current: () => ({ account: undefined, chainId: undefined }),
+      watch: () => () => {}, // a connection that never changes
     });
     await expect(attempt).rejects.toMatchObject({ code: 'not_connected' });
     expect(signed).toBe(0);

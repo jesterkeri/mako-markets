@@ -33,6 +33,12 @@ const SWITCHES: Array<[string, Conn]> = [
 function run(at: 'readCode' | 'sign', to: Conn | null, walletRejects = false) {
   setExchangeReleasesForTest([RECORD]);
   let live: Conn = { account: acct.address, chainId: 10143 };
+  // A store like wagmi's: setting a new value notifies the subscribers.
+  const subs = new Set<() => void>();
+  const set = (c: Conn) => {
+    live = c;
+    for (const s of subs) s();
+  };
   const now = Math.floor(Date.now() / 1000);
   return signOrderForWallet({
     order: { ...toFields(ORDER.fields), maker: acct.address, expiration: BigInt(now + 3600) },
@@ -40,15 +46,19 @@ function run(at: 'readCode' | 'sign', to: Conn | null, walletRejects = false) {
     exchange: EXCHANGE,
     account: acct.address,
     readCode: async () => {
-      if (at === 'readCode' && to) live = to;
+      if (at === 'readCode' && to) set(to);
       return '0x';
     },
     signTypedData: async (req: TypedDataRequest) => {
-      if (at === 'sign' && to) live = to;
+      if (at === 'sign' && to) set(to);
       if (walletRejects) throw new Error('User rejected the request.');
       return acct.signTypedData(req as never) as Promise<Hex>;
     },
     current: () => live,
+    watch: (f: () => void) => {
+      subs.add(f);
+      return () => subs.delete(f);
+    },
   });
 }
 

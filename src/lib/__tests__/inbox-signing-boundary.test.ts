@@ -204,6 +204,9 @@ const EXPECTED_WAGMI_SIGNING = [
   'src/lib/use-wallet-send.ts: wagmi useWriteContract',
   'src/lib/wallet-order-signer.ts: wagmi useSignTypedData',
 ];
+/// Calls that read a property by a key argument: `Reflect.get(t, k)`, `Reflect.getOwnPropertyDescriptor(t, k)`,
+/// `Object.getOwnPropertyDescriptor(t, k)` (Codex ORDER_SIGNING R2 F1).
+const REFLECTIVE_READS = new Set(['get', 'getOwnPropertyDescriptor']);
 const EXPECTED_OUTSIDE_ROOTS = ['src/lib/__chromium__/vitest.config.ts -> ../../../vitest.config'];
 
 /// Wallet signing and sending members (and provider `.request`) in every production module, one entry per use, each
@@ -412,6 +415,13 @@ describe('the embedded wallet signs and exports only from the listed modules (it
           const v = fold(n.argumentExpression, consts);
           if (v !== null && MEMBERS.has(v)) seen.push(`${f.path}: .${v}`);
         }
+        // A reflective read with a literal key is the same member (Codex ORDER_SIGNING R2 F1: Reflect.get(usePrivy(),
+        // 'signMessage') passed): any `.get(target, key)` or `.getOwnPropertyDescriptor(target, key)` call, whatever
+        // object it is called on, so an aliased Reflect or Object is counted too.
+        if (ts.isCallExpression(n) && n.arguments.length >= 2 && ts.isPropertyAccessExpression(n.expression) && REFLECTIVE_READS.has(n.expression.name.text)) {
+          const v = fold(n.arguments[1], consts);
+          if (v !== null && MEMBERS.has(v)) seen.push(`${f.path}: .${v}`);
+        }
         if (ts.isBindingElement(n)) {
           const key = n.propertyName ?? n.name;
           const v = ts.isIdentifier(key) || ts.isStringLiteralLike(key) ? key.text : ts.isComputedPropertyName(key) ? fold(key.expression, consts) : null;
@@ -422,6 +432,33 @@ describe('the embedded wallet signs and exports only from the listed modules (it
       visit(sf);
     }
     expect(seen.sort()).toEqual(EXPECTED_WALLET_MEMBERS);
+  });
+
+  it('reflective access (Reflect, property descriptors) appears only where listed', () => {
+    // Why: a reflective read whose key is not a literal (Reflect.get(wallet, name), Reflect.ownKeys, a descriptor's
+    // value) names no member the pin above can see (Codex ORDER_SIGNING R2 F1). Any use of these, aliased or reached by
+    // a folded element key, is a reviewed change here. Not covered: walking an object's values at run time
+    // (Object.values / Object.entries / for...in) and calling what is found; the pins name members, they do not prove
+    // what a program can reach.
+    const NAMES = new Set(['Reflect', 'getOwnPropertyDescriptor', 'getOwnPropertyDescriptors']);
+    const seen: string[] = [];
+    for (const f of FILES) {
+      const sf = parse(f.text, f.path);
+      const consts = constsOf(sf);
+      const visit = (n: ts.Node) => {
+        if (ts.isIdentifier(n) && NAMES.has(n.text)) seen.push(`${f.path}: ${n.text}`);
+        if (ts.isElementAccessExpression(n)) {
+          const v = fold(n.argumentExpression, consts);
+          if (v !== null && NAMES.has(v)) seen.push(`${f.path}: ${v}`);
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+    }
+    expect(seen.sort()).toEqual([
+      'src/db/client.ts: Reflect', // the lazy db client Proxy forwards each property read (prop is the read's own key)
+      'src/db/stats-client.ts: Reflect', // the same for the stats client
+    ]);
   });
 
   it('no production module imports a test file', () => {
