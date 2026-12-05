@@ -6,8 +6,7 @@ import { ListActionButton, ListStateDesktop } from '@/components/ListState';
 import { Mascot } from '@/components/Mascot';
 import { HomeRoundsBand } from '@/components/rounds/HomeRounds';
 import { poolHref } from '@/components/pools/PoolMobileCard';
-import { listStateCopy, type ListStateCopy } from '@/lib/list-states';
-import { ROUNDS_PAUSED, ROUNDS_PAUSED_BODY, ROUNDS_PAUSED_TITLE } from '@/lib/rounds-status';
+import { listStateCopy } from '@/lib/list-states';
 import { CAT_STYLE, formatPays, noOpenPoolsTitle, POOL_FILTERS, usdc2, type PoolFilter, type PoolRow } from '@/lib/pool-list';
 import type { SideLabels } from '@/lib/use-pool-labels';
 
@@ -53,9 +52,7 @@ export function HomeDesktop({ pools, mako, filter, setFilter, labelsOf, retry, n
 
 /// In place of 2a's next-round strip and hero: rounds are not live yet, and Pools are.
 function RoundsNotOpenBand() {
-  const base = listStateCopy('rounds', 'not_open');
-  // Paused (src/lib/rounds-status.ts): say so; the lone button goes to Me, where anything owed is claimed.
-  const c: ListStateCopy = ROUNDS_PAUSED ? { ...base, title: ROUNDS_PAUSED_TITLE, body: ROUNDS_PAUSED_BODY, primary: { label: 'Go to Me', href: '/me' }, secondary: { label: 'Browse pools', href: '/pools' } } : base;
+  const c = listStateCopy('rounds', 'not_open');
   const button: React.CSSProperties = { height: 50, display: 'inline-flex', alignItems: 'center', padding: '0 22px', borderRadius: 9999, ...display, fontSize: 16, whiteSpace: 'nowrap' };
   return (
     <section aria-labelledby="home-rounds-title" style={{ display: 'flex', alignItems: 'center', gap: 26, padding: '18px 22px', borderTop: '1px solid var(--line)', boxShadow: 'inset 0 -1px 0 var(--line)' }}>
