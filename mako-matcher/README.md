@@ -33,7 +33,7 @@ address and the operator key unset (as committed) the settler sends nothing.
   `SIGNER_ACCOUNTS_PER_TICK` (5) queued accounts are re-checked per tick, once each, against the latest block (never
   the log's `signer`): intake's plan, then one multicall of the exchange's check for its orders. A failing order goes
   through `cancelOrder` (an order in flight is flagged and goes at release) only on its second sighting, on a later
-  tick (meta `signer_fail:<hash>`, aged out after `SIM_CONFIRM_MS`, the settler's rule), so one answer from a node that
+  tick (meta `signer_fail:<hash>`, value `<ms>:<booking seq>`, aged out after `SIM_CONFIRM_MS`, the settler's rule; a sighting and a result belong to one booking, so a booking replaced by the same signed order meanwhile is never cancelled by, or counted against by, an older look; a passing order's marker is cleared even when another order of the account errored), so one answer from a node that
   has not seen a registration or a Safe deployment yet drops nothing; a node lagging across both looks still drops. A
   check that errors keeps the order and queues the account again behind the others, with one `signer_recheck_failed`
   alert per episode. The per-tick cancel sweep also queues every swept account with a registered or Safe-form order

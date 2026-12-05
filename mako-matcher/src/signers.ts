@@ -5,7 +5,7 @@
 import type { Hex } from 'viem';
 import { alertEpisode, type Alert } from './alerts';
 import { encodeCall, decodeResult, type OrderTuple } from './abi';
-import { allOrders, cancelOrder, delMeta, getMeta, setMeta, type BookOrder } from './book';
+import { allOrders, cancelOrder, delMeta, getMeta, getOrder, setMeta, type BookOrder } from './book';
 import { ChainError, multicall, type ChainCtx } from './chain';
 import { SIGNER_ACCOUNTS_PER_TICK, SIGNER_SWEEP_RECHECK_MS } from './config';
 import { SIM_CONFIRM_MS } from './settle';
@@ -94,13 +94,16 @@ async function verdicts(chain: ChainCtx & { verify(): Promise<void> }, orders: B
 
 /// A failing check drops an order only on its second sighting, on a later tick (adversary on 5bae408: one answer from
 /// a node that has not seen the registration or the Safe's deployment yet dropped a valid order for good; the same rule
-/// as the settler's simulated drops, adversary R44/R46). The first sighting is kept in meta `signer_fail:<hash>` until it ages out after SIM_CONFIRM_MS, and the account is queued again so the second look comes
-/// next tick. A check that passes clears it, even when another order's check of the same look errored (Codex R1 F1). Limit (as in the settler): a
+/// as the settler's simulated drops, adversary R44/R46). The first sighting is kept in meta `signer_fail:<hash>` (value
+/// `<ms>:<booking seq>`) until it ages out after SIM_CONFIRM_MS, and the account is queued again so the second look comes
+/// next tick. A check that passes clears it. A sighting belongs to one booking (Codex R1 F2): the same signed order booked
+/// again has another `seq`, so an older booking's marker counts for nothing and is replaced. Limit (as in the settler): a
 /// node lagging across both looks still drops.
-function confirmedFailure(sql: SqlStorage, hash: Hex, now: number): boolean {
+function confirmedFailure(sql: SqlStorage, hash: Hex, seq: number, now: number): boolean {
   const key = `signer_fail:${hash}`;
-  if (getMeta(sql, key) !== null) return true;
-  setMeta(sql, key, String(now));
+  const seen = getMeta(sql, key);
+  if (seen !== null && seen.split(':')[1] === String(seq)) return true;
+  setMeta(sql, key, `${now}:${seq}`);
   return false;
 }
 
@@ -136,11 +139,15 @@ export async function recheckSigners(sql: SqlStorage, chain: ChainCtx & { verify
           errored = true;
           continue;
         }
+        // The booking this look was taken on: a result for a booking that has gone, or been replaced by a newer booking of the
+        // same signed order while the reads were awaited, is not applied to the replacement (Codex R1 F2).
+        const current = getOrder(sql, o.hash);
+        if (current === null || current.seq !== o.seq) continue;
         if (verdict === 'pass') {
           delMeta(sql, `signer_fail:${o.hash}`);
           continue;
         }
-        if (confirmedFailure(sql, o.hash, now)) {
+        if (confirmedFailure(sql, o.hash, o.seq, now)) {
           cancelOrder(sql, o.hash);
           delMeta(sql, `signer_fail:${o.hash}`);
         } else firstSight = true;
