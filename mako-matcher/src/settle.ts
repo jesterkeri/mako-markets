@@ -612,7 +612,11 @@ export class Settler {
       try {
         let raw = row.raw;
         if (doomed) {
-          const fee = BigInt(row.max_fee);
+          // Both fees 12.5% above the logged call's max fee (+1 wei): a node that still holds the call accepts a
+          // same-nonce replacement only with both fees raised by at least 10% ("replacement transaction underpriced",
+          // proven on anvil; integration/r11-replace.integration.test.ts). It costs at most 21,000 gas at that fee, far
+          // under the logged call's reservation, which stays counted.
+          const fee = (BigInt(row.max_fee) * 9n) / 8n + 1n;
           raw = await d.signRaw({ chainId: d.chain.chainId, nonce: row.nonce, gas: 21_000n, maxFeePerGas: fee, maxPriorityFeePerGas: fee, to: row.sender, data: '0x' });
           // Logged before it is broadcast, like every transaction the key signs (plan 6.3; adversary R42). Reserved 0:
           // it shares the logged call's nonce, so only one of the two can mine, and that call's reservation stays
