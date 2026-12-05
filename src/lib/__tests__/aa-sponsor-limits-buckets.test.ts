@@ -18,7 +18,7 @@ vi.mock('@/db/client', () => ({
 }));
 
 import { SPONSOR_CAP_PER_USER_PER_DAY, SPONSOR_EXIT_CAP_PER_USER_PER_DAY } from '../aa-constants';
-import { decrementForRefund, incrementOrReject } from '../aa-sponsor-limits';
+import { decrementForRefund, incrementOrReject, SponsorExitNotReady } from '../aa-sponsor-limits';
 
 const MIGRATIONS = join(__dirname, '../../db/migrations');
 const migration = (name: string) => readFileSync(join(MIGRATIONS, name), 'utf8').replaceAll('--> statement-breakpoint', '');
@@ -155,5 +155,36 @@ describe('a refund that lands after UTC midnight (Codex SPONSOR_MX R1 F1)', () =
     const old = (await real.execute(sql.raw(`SELECT count, exit_count FROM aa_sponsor_limits WHERE user_id = '${USER}' AND day = ${YESTERDAY}`))).rows[0];
     expect(old).toEqual({ count: 2, exit_count: 0 });
     await pg.exec(`DELETE FROM aa_sponsor_limits WHERE day = ${YESTERDAY}`);
+  });
+});
+
+describe('rollout order (Codex SPONSOR_MX R1 F2)', () => {
+  it('code first, on the pre-0021 table: an exit is refused as not ready and writes nothing; the general bucket works', async () => {
+    const old = new PGlite();
+    const oldDb = drizzle(old);
+    const saved = state.db;
+    try {
+      await old.exec('CREATE TABLE users (id uuid PRIMARY KEY)');
+      await old.exec(migration('0002_aa_pending_user_ops.sql'));
+      await old.exec(`INSERT INTO users VALUES ('${USER}')`);
+      state.db = { execute: async (q: Parameters<typeof oldDb.execute>[0]) => (await oldDb.execute(q)).rows };
+      await expect(incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' })).rejects.toBeInstanceOf(SponsorExitNotReady);
+      expect((await old.query(`SELECT count(*)::int AS n FROM aa_sponsor_limits`)).rows).toEqual([{ n: 0 }]);
+      const g = await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' });
+      expect(g).toMatchObject({ kind: 'within_cap', count: 1 });
+      await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'exit', day: g.day });
+      await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'general', day: g.day });
+      expect((await old.query(`SELECT count FROM aa_sponsor_limits`)).rows).toEqual([{ count: 0 }]);
+    } finally {
+      state.db = saved;
+      await old.close();
+    }
+  });
+
+  it('migration first: the general bucket an older app writes keeps working, and exits count from 0 (the backfill above)', async () => {
+    await pg.exec(`INSERT INTO aa_sponsor_limits (user_id, chain_id, day, count) VALUES ('${USER}', ${CHAIN}, (now() AT TIME ZONE 'UTC')::date, 3)`);
+    expect(await today()).toEqual({ count: 3, exit_count: 0 });
+    expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' })).toEqual({ kind: 'within_cap', count: 1, day: D });
+    expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' })).toEqual({ kind: 'within_cap', count: 4, day: D });
   });
 });

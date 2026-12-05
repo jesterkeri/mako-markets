@@ -82,6 +82,7 @@ import { SponsorRequest } from '@/lib/aa-route-schemas';
 import {
   decrementForRefund,
   incrementOrReject,
+  SponsorExitNotReady,
   type SponsorBucket,
 } from '@/lib/aa-sponsor-limits';
 import { MONAD_TESTNET_ID } from '@/lib/chain';
@@ -1163,11 +1164,21 @@ export async function POST(req: Request) {
   // Step 7: atomic rate-limit increment. Cancel all and withdraw count against the separate exit allowance (4 a day,
   // never against the 20); every other kind, the other mx kinds included, counts against the general 20 (plan 6.4).
   const bucket: SponsorBucket = buildArgs.kind === 'mx_cancel_all' || buildArgs.kind === 'mx_withdraw' ? 'exit' : 'general';
-  const limit = await incrementOrReject({
-    userId: session.userId,
-    chainId,
-    bucket,
-  });
+  let limit: Awaited<ReturnType<typeof incrementOrReject>>;
+  try {
+    limit = await incrementOrReject({
+      userId: session.userId,
+      chainId,
+      bucket,
+    });
+  } catch (e) {
+    // Code shipped before migration 0021: an exit operation is not available yet (counted nowhere, built never).
+    if (e instanceof SponsorExitNotReady) {
+      console.error('[aa.sponsor.exit_not_ready]', { userId: session.userId, chainId, kind: buildArgs.kind });
+      return Response.json({ error: 'NOT_ALLOWED', reason: 'mx_unavailable' }, { status: 503 });
+    }
+    throw e;
+  }
   if (limit.kind === 'cap_exceeded') {
     return Response.json(
       { error: 'CAP_EXCEEDED', count: limit.count },

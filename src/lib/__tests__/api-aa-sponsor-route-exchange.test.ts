@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   incrementOrReject: vi.fn(),
   decrementForRefund: vi.fn(),
   buildSponsoredUserOp: vi.fn(),
+  SponsorExitNotReady: class SponsorExitNotReady extends Error {},
 }));
 
 vi.mock('@/lib/csrf', () => ({ checkSameOrigin: () => ({ ok: true }) }));
@@ -28,6 +29,7 @@ vi.mock('@/lib/aa-pending-user-ops', () => ({
 vi.mock('@/lib/aa-sponsor-limits', () => ({
   incrementOrReject: (a: unknown) => mocks.incrementOrReject(a),
   decrementForRefund: (a: unknown) => mocks.decrementForRefund(a),
+  SponsorExitNotReady: mocks.SponsorExitNotReady,
 }));
 vi.mock('@/lib/user-op', async (importActual) => ({ ...(await importActual<typeof import('../user-op')>()), buildSponsoredUserOp: (a: unknown) => mocks.buildSponsoredUserOp(a) }));
 
@@ -155,6 +157,16 @@ describe('/api/aa/sponsor exchange kinds', () => {
     mocks.buildSponsoredUserOp.mockRejectedValue(new Error('user-op: safeAddress mismatch'));
     await POST(mkReq(body));
     expect(mocks.decrementForRefund).toHaveBeenCalledWith({ userId: 'user-1', chainId: 10143, bucket, day: '2026-12-04' });
+  });
+
+  it('before migration 0021 an exit operation answers 503 mx_unavailable and builds nothing (Codex SPONSOR_MX R1 F2)', async () => {
+    happy();
+    mocks.incrementOrReject.mockRejectedValue(new mocks.SponsorExitNotReady());
+    const res = await POST(mkReq(one('mx_withdraw', enc('withdraw', [1n]))));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'NOT_ALLOWED', reason: 'mx_unavailable' });
+    expect(mocks.buildSponsoredUserOp).not.toHaveBeenCalled();
+    expect(mocks.decrementForRefund).not.toHaveBeenCalled();
   });
 
   it('losing the pending-row race refunds the bucket the kind counted in', async () => {

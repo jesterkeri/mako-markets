@@ -5,6 +5,9 @@
 -- exit_count: the day's exit operations. ADD COLUMN ... DEFAULT 0 is the truth for every existing row (none has made an
 -- exit operation) and for any row an older app instance writes during a rollout, which never names the column.
 -- Additive only: older code that does not name the column keeps working.
+-- Rollout: either order is safe. Code before this migration answers every exit operation 503 mx_unavailable
+-- (counted nowhere, never sponsored; SponsorExitNotReady) and the general bucket works. Apply it before the exchange
+-- release record is filled, or exits stay unavailable.
 --
 -- Verification (after `pnpm db:migrate`):
 --   \d aa_sponsor_limits
