@@ -37,7 +37,8 @@ async function book(orders: Partial<OrderTuple>[], nOptions: number) {
         salt: seqSalt++, maker: W(Number(seqSalt)), marketId: 1n, option: 0, isBuy: true, price: 5, size: 10n * SH,
         expiration: BigInt(NOW_S + 86_400), nonce: 0n, ...o,
       };
-      insertOrder(state.storage.sql, t, `0x${t.salt.toString(16).padStart(64, '0')}` as Hex, '0x11', 0n, 0n, NOW_MS);
+      // a plain wallet's order, marked self-signed as intake marks it (its stand-in signature 0x11 is not judgeable)
+      insertOrder(state.storage.sql, t, `0x${t.salt.toString(16).padStart(64, '0')}` as Hex, '0x11', 0n, 0n, NOW_MS, false, true);
     }
   });
 }

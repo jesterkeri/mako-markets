@@ -32,7 +32,8 @@ async function heavyBook(n: number) {
         salt: BigInt(i + 1), maker: W(i + 1), marketId: 1n, option: i % 10, isBuy: true, price: 12 + (Math.floor(i / 10) % 88),
         size: (10n + BigInt(i)) * SH + BigInt(i) * 10_000n, expiration: BigInt(NOW_S + 86_400), nonce: 0n,
       };
-      insertOrder(state.storage.sql, t, `0x${t.salt.toString(16).padStart(64, '0')}` as Hex, '0x11', 0n, 0n, NOW_MS);
+      // a plain wallet's order, marked self-signed as intake marks it (its stand-in signature 0x11 is not judgeable)
+      insertOrder(state.storage.sql, t, `0x${t.salt.toString(16).padStart(64, '0')}` as Hex, '0x11', 0n, 0n, NOW_MS, false, true);
     }
   });
 }

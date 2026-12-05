@@ -38,7 +38,7 @@ async function book(orders: Partial<OrderTuple>[], nOptions: number) {
         expiration: BigInt(NOW_S + 86_400), nonce: 0n, ...o,
       };
       salt++;
-      insertOrder(state.storage.sql, t, `0x${t.salt.toString(16).padStart(64, '0')}` as Hex, '0x11', 0n, 0n, NOW_MS);
+      insertOrder(state.storage.sql, t, `0x${t.salt.toString(16).padStart(64, '0')}` as Hex, '0x11', 0n, 0n, NOW_MS, false, true); // a plain wallet's order: self-signed, as intake marks it
     }
   });
 }
