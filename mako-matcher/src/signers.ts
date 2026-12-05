@@ -60,40 +60,43 @@ export function clearSignerQueue(sql: SqlStorage): void {
 
 const tuple = (o: BookOrder): OrderTuple => ({ salt: o.salt, maker: o.maker, marketId: o.marketId, option: o.option, isBuy: o.isBuy, price: o.price, size: o.size, expiration: o.expiration, nonce: o.nonce });
 
-/// The orders of one account that fail intake's check now, and whether any check errored (those orders are kept).
-async function failing(chain: ChainCtx & { verify(): Promise<void> }, orders: BookOrder[]): Promise<{ drop: Hex[]; errored: boolean }> {
+type Verdict = 'pass' | 'fail' | 'error';
+
+/// The verdict of each order of one account against intake's check now: pass, fail, or error (unknown: the order is kept
+/// and tried again). Each order has its own verdict, so one order's error says nothing about another's pass.
+async function verdicts(chain: ChainCtx & { verify(): Promise<void> }, orders: BookOrder[]): Promise<Map<Hex, Verdict>> {
   const memo: WalletMemo = {};
-  const drop: Hex[] = [];
+  const out = new Map<Hex, Verdict>();
   const views: BookOrder[] = [];
   for (const o of orders) {
     const plan = await planSignature({ chain, verifyChain: chain.verify }, o, o.hash, o.signature, memo);
-    if (plan.refusal) drop.push(o.hash);
+    if (plan.refusal) out.set(o.hash, 'fail');
     else if (plan.view) views.push(o);
+    else out.set(o.hash, 'pass');
   }
-  if (views.length === 0) return { drop, errored: false };
+  if (views.length === 0) return out;
   // The exchange's own check for every such order of the account, in one read. Each may fail on its own; a failure is an
   // error, never an answer.
   const res = await multicall(chain, views.map((o) => ({ target: chain.exchange, data: encodeCall('isValidOrderSignature', [tuple(o), o.signature]) })));
-  let errored = false;
   res.forEach((r, i) => {
     if (!r.success) {
-      errored = true;
+      out.set(views[i].hash, 'error');
       return;
     }
     try {
-      if (decodeResult('isValidOrderSignature', r.returnData) === false) drop.push(views[i].hash);
+      out.set(views[i].hash, decodeResult('isValidOrderSignature', r.returnData) === false ? 'fail' : 'pass');
     } catch {
-      errored = true;
+      out.set(views[i].hash, 'error');
     }
   });
-  return { drop, errored };
+  return out;
 }
 
 /// A failing check drops an order only on its second sighting, on a later tick (adversary on 5bae408: one answer from
 /// a node that has not seen the registration or the Safe's deployment yet dropped a valid order for good; the same rule
-/// as the settler's simulated drops, adversary R44/R46). The first sighting is kept in meta `signer_fail:<hash>` until
-/// it ages out after SIM_CONFIRM_MS, and the account is queued again so the second look comes next tick. A check that
-/// passes clears it. Limit (as in the settler): a node lagging across both looks still drops.
+/// as the settler's simulated drops, adversary R44/R46). The first sighting is kept in meta `signer_fail:<hash>` until it ages out after SIM_CONFIRM_MS, and the account is queued again so the second look comes
+/// next tick. A check that passes clears it, even when another order's check of the same look errored (Codex R1 F1). Limit (as in the settler): a
+/// node lagging across both looks still drops.
 function confirmedFailure(sql: SqlStorage, hash: Hex, now: number): boolean {
   const key = `signer_fail:${hash}`;
   if (getMeta(sql, key) !== null) return true;
@@ -124,12 +127,17 @@ export async function recheckSigners(sql: SqlStorage, chain: ChainCtx & { verify
     if (orders.length === 0) continue;
     setMeta(sql, `signer_checked:${account}`, String(now));
     try {
-      const r = await failing(chain, orders);
-      const failed = new Set(r.drop);
+      const v = await verdicts(chain, orders);
       let firstSight = false;
+      let errored = false;
       for (const o of orders) {
-        if (!failed.has(o.hash)) {
-          if (!r.errored) delMeta(sql, `signer_fail:${o.hash}`);
+        const verdict = v.get(o.hash) ?? 'error';
+        if (verdict === 'error') {
+          errored = true;
+          continue;
+        }
+        if (verdict === 'pass') {
+          delMeta(sql, `signer_fail:${o.hash}`);
           continue;
         }
         if (confirmedFailure(sql, o.hash, now)) {
@@ -138,10 +146,10 @@ export async function recheckSigners(sql: SqlStorage, chain: ChainCtx & { verify
         } else firstSight = true;
       }
       if (firstSight) confirm.push(account);
-      else if (r.errored) retry.push(account);
+      else if (errored) retry.push(account);
       // One alert per episode, like every per-tick fault (adversary R35; on 5bae408 a re-check outage pushed the
       // market_stopped row out of the 200-row table).
-      if (r.errored) alertEpisode(sql, now, alert, 'signer_recheck_failed', 'an order-signer re-check did not answer; its orders are kept and checked again next tick');
+      if (errored) alertEpisode(sql, now, alert, 'signer_recheck_failed', 'an order-signer re-check did not answer; its orders are kept and checked again next tick');
     } catch (err) {
       retry.push(account);
       alertEpisode(sql, now, alert, 'signer_recheck_failed', err instanceof ChainError ? `${err.method} ${err.kind}` : 'error');
