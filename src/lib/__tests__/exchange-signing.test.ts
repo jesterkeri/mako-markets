@@ -381,6 +381,7 @@ describe('signOrderForWallet', () => {
       typed.push(req);
       return acct.signTypedData(req);
     },
+    current: () => ({ account, chainId: 10143 as number | undefined }),
     ...over,
   });
   beforeEach(() => {

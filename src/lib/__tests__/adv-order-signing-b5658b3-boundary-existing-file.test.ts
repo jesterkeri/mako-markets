@@ -21,6 +21,7 @@ function boundaryPassesWith(edit: (tmp: string) => void): boolean {
   const tmp = mkdtempSync(join(tmpdir(), 'adv-b5658b3-existing-'));
   try {
     cpSync(join(ROOT, 'src'), join(tmp, 'src'), { recursive: true });
+    cpSync(join(ROOT, 'scripts'), join(tmp, 'scripts'), { recursive: true }); // the boundary reads scripts/ too (Codex ORDER_SIGNING R1 F1)
     symlinkSync(join(ROOT, 'node_modules'), join(tmp, 'node_modules'));
     writeFileSync(join(tmp, 'package.json'), '{"name":"adv-tmp","type":"module"}\n');
     writeFileSync(

@@ -27,7 +27,10 @@ function allScripts(dir: string): string[] {
   }
   return out;
 }
-const SCRIPTS = allScripts(SRC);
+/// scripts/ too: a script there can be imported by src/ (or run by hand with real keys), so a wrapper in scripts/ must not
+/// hide a signing call from these pins (Codex ORDER_SIGNING R1 F1). The import-root pin below keeps every other root out.
+const SCRIPTS_DIR = join(ROOT, 'scripts');
+const SCRIPTS = [...allScripts(SRC), ...allScripts(SCRIPTS_DIR)];
 const FILES = SCRIPTS.filter((p) => !TEST_FILE.test(p)).map((p) => ({ path: relative(ROOT, p), text: readFileSync(p, 'utf8') }));
 /// Code only: the file parsed by TypeScript and printed back without comments, so a comment that names a call is not
 /// a call, while string and template literals (whatever their quotes, and whatever "//" they contain) stay in the
@@ -101,8 +104,11 @@ const filesMatching = (re: RegExp) => CODE.filter((f) => re.test(f.code)).map((f
 
 /// Every named import from any `@privy-io/*` package, by file (the pin below). Harness.tsx: dev pages only;
 /// PrivyAuth.tsx: the provider, MFA, and the wallet handed to embedded-signer.ts; PrivyEmailBridge.tsx: sign-in (email
-/// code, wallet creation, the sign-in proof message); privy-server.ts: server-side session checks.
+/// code, wallet creation, the sign-in proof message); privy-server.ts: server-side session checks; the two scripts are
+/// operator tools run by hand with the app secret, read-only.
 const EXPECTED_PRIVY = [
+  'scripts/check-privy-config.ts: @privy-io/node PrivyClient', // release gate, reads app settings only (operator, never bundled)
+  'scripts/privy-why-locked.ts: @privy-io/node PrivyClient', // support diagnostic, reads one user and wallet resource only
   'src/app/dev/privy-matrix/Harness.tsx: @privy-io/react-auth useCreateWallet',
   'src/app/dev/privy-matrix/Harness.tsx: @privy-io/react-auth useLoginWithEmail',
   'src/app/dev/privy-matrix/Harness.tsx: @privy-io/react-auth useMfa',
@@ -134,9 +140,13 @@ const EXPECTED_RPC_METHODS = [
   'src/lib/user-op.ts: eth_sign_envelope', // Mako's signature-form label, not an RPC call
 ];
 
+/// Imports that leave src/ and scripts/: one, a test-runner config (it configures vitest and holds no app code).
+const EXPECTED_OUTSIDE_ROOTS = ['src/lib/__chromium__/vitest.config.ts -> ../../../vitest.config'];
+
 /// Wallet signing and sending members (and provider `.request`) in every production module, one entry per use, each
 /// with its reason (the pin below). A new use anywhere, or one more in a listed file, is a reviewed change here.
 const EXPECTED_WALLET_MEMBERS = [
+  'scripts/rotate-admin.mts: .sendTransaction', // operator's one-off admin rotation, viem wallet from the admin key; never bundled
   'src/app/dev/privy-matrix/Harness.tsx: .getEthereumProvider', // dev pages only
   'src/app/dev/privy-matrix/Harness.tsx: .request', // dev pages only: the matrix personal_sign probe
   'src/app/dev/privy-matrix/Harness.tsx: { exportWallet }', // dev pages only
@@ -352,6 +362,24 @@ describe('the embedded wallet signs and exports only from the listed modules (it
       }
     }
     expect(bad).toEqual([]);
+  });
+
+  it('production code loads scripts only from src/ and scripts/, the roots these pins read', () => {
+    // Why: a module outside the scanned roots could hold a signing call no pin sees (Codex ORDER_SIGNING R1 F1). A JSON
+    // file holds no code. Bare package names resolve to node_modules (the Privy and wagmi pins cover those packages).
+    const bad: string[] = [];
+    for (const f of FILES) {
+      for (const spec of specifiers(parse(f.text, f.path))) {
+        let target: string;
+        if (spec.startsWith('@/')) target = join(SRC, spec.slice(2));
+        else if (spec.startsWith('.')) target = join(ROOT, f.path, '..', spec);
+        else continue;
+        if (/\.json$/.test(target)) continue;
+        const rel = relative(ROOT, target);
+        if (!rel.startsWith(`src/`) && !rel.startsWith(`scripts/`)) bad.push(`${f.path} -> ${spec}`);
+      }
+    }
+    expect(bad.sort()).toEqual(EXPECTED_OUTSIDE_ROOTS);
   });
 
   it('every order-signing path asserts the exchange release record first', () => {
