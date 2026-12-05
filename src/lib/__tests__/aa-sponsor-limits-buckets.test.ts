@@ -43,8 +43,11 @@ beforeAll(async () => {
 afterAll(async () => {
   await pg.close();
 });
+/// Today's UTC date as the database sees it: every increment returns it, and every refund names it.
+let D = '';
 beforeEach(async () => {
   await pg.exec(`DELETE FROM aa_sponsor_limits WHERE day = (now() AT TIME ZONE 'UTC')::date`);
+  D = ((await real.execute(sql`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS d`)).rows[0] as { d: string }).d;
 });
 
 const today = async () =>
@@ -66,15 +69,15 @@ describe('migration 0021', () => {
 describe('general bucket (unchanged behaviour)', () => {
   it('counts to 20, refuses the 21st, and never touches exit_count', async () => {
     for (let i = 1; i <= SPONSOR_CAP_PER_USER_PER_DAY; i++) {
-      expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' })).toEqual({ kind: 'within_cap', count: i });
+      expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' })).toEqual({ kind: 'within_cap', count: i, day: D });
     }
-    expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' })).toEqual({ kind: 'cap_exceeded', count: 21 });
+    expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' })).toEqual({ kind: 'cap_exceeded', count: 21, day: D });
     expect(await today()).toEqual({ count: 21, exit_count: 0 });
   });
   it('a call with no bucket is the general bucket', async () => {
-    expect(await incrementOrReject({ userId: USER, chainId: CHAIN })).toEqual({ kind: 'within_cap', count: 1 });
+    expect(await incrementOrReject({ userId: USER, chainId: CHAIN })).toEqual({ kind: 'within_cap', count: 1, day: D });
     expect(await today()).toEqual({ count: 1, exit_count: 0 });
-    await decrementForRefund({ userId: USER, chainId: CHAIN });
+    await decrementForRefund({ userId: USER, chainId: CHAIN, day: D });
     expect(await today()).toEqual({ count: 0, exit_count: 0 });
   });
 });
@@ -82,9 +85,9 @@ describe('general bucket (unchanged behaviour)', () => {
 describe('exit bucket', () => {
   it('allows 4 a day, refuses the 5th, and never touches the general count', async () => {
     for (let i = 1; i <= SPONSOR_EXIT_CAP_PER_USER_PER_DAY; i++) {
-      expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' })).toEqual({ kind: 'within_cap', count: i });
+      expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' })).toEqual({ kind: 'within_cap', count: i, day: D });
     }
-    expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' })).toEqual({ kind: 'cap_exceeded', count: 5 });
+    expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' })).toEqual({ kind: 'cap_exceeded', count: 5, day: D });
     expect(await today()).toEqual({ count: 0, exit_count: 5 });
   });
 
@@ -92,20 +95,20 @@ describe('exit bucket', () => {
     for (let i = 0; i < SPONSOR_CAP_PER_USER_PER_DAY; i++) await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' });
     expect((await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' })).kind).toBe('cap_exceeded');
     for (let i = 1; i <= SPONSOR_EXIT_CAP_PER_USER_PER_DAY; i++) {
-      expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' })).toEqual({ kind: 'within_cap', count: i });
+      expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' })).toEqual({ kind: 'within_cap', count: i, day: D });
     }
   });
 
   it('and the exit cap being spent leaves all 20 general operations', async () => {
     for (let i = 0; i < 5; i++) await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' });
     for (let i = 1; i <= SPONSOR_CAP_PER_USER_PER_DAY; i++) {
-      expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' })).toEqual({ kind: 'within_cap', count: i });
+      expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' })).toEqual({ kind: 'within_cap', count: i, day: D });
     }
   });
 
   it('is per account: another user starts at zero', async () => {
     for (let i = 0; i < 5; i++) await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' });
-    expect(await incrementOrReject({ userId: OTHER_USER, chainId: CHAIN, bucket: 'exit' })).toEqual({ kind: 'within_cap', count: 1 });
+    expect(await incrementOrReject({ userId: OTHER_USER, chainId: CHAIN, bucket: 'exit' })).toEqual({ kind: 'within_cap', count: 1, day: D });
   });
 });
 
@@ -114,22 +117,43 @@ describe('refund', () => {
     await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' });
     await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' });
     await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' });
-    await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'exit' });
+    await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'exit', day: D });
     expect(await today()).toEqual({ count: 2, exit_count: 0 });
-    await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'general' });
+    await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'general', day: D });
     expect(await today()).toEqual({ count: 1, exit_count: 0 });
   });
 
   it('never goes below zero, even twice', async () => {
     await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' });
-    await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'exit' });
-    await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'exit' });
+    await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'exit', day: D });
+    await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'exit', day: D });
     expect(await today()).toEqual({ count: 0, exit_count: 0 });
   });
 
   it('a refunded exit operation frees its slot', async () => {
     for (let i = 0; i < SPONSOR_EXIT_CAP_PER_USER_PER_DAY; i++) await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' });
-    await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'exit' });
-    expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' })).toEqual({ kind: 'within_cap', count: 4 });
+    await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'exit', day: D });
+    expect(await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' })).toEqual({ kind: 'within_cap', count: 4, day: D });
+  });
+});
+
+describe('a refund that lands after UTC midnight (Codex SPONSOR_MX R1 F1)', () => {
+  const YESTERDAY = "((now() AT TIME ZONE 'UTC')::date - 1)";
+  it('returns the count to the day it was taken from; the new day keeps its cap', async () => {
+    // An exit increment taken yesterday, just before midnight, whose request stalls...
+    await pg.exec(`INSERT INTO aa_sponsor_limits (user_id, chain_id, day, count, exit_count) VALUES ('${USER}', ${CHAIN}, ${YESTERDAY}, 3, 1)`);
+    const yesterday = ((await real.execute(sql.raw(`SELECT (${YESTERDAY})::text AS d`))).rows[0] as { d: string }).d;
+    // ...then today's four exit operations and twenty general ones are all spent...
+    for (let i = 0; i < SPONSOR_EXIT_CAP_PER_USER_PER_DAY; i++) await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' });
+    for (let i = 0; i < SPONSOR_CAP_PER_USER_PER_DAY; i++) await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' });
+    // ...and the stalled request now refunds, in both buckets (each path refunds the bucket it took from).
+    await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'exit', day: yesterday });
+    await decrementForRefund({ userId: USER, chainId: CHAIN, bucket: 'general', day: yesterday });
+    expect(await today()).toEqual({ count: SPONSOR_CAP_PER_USER_PER_DAY, exit_count: SPONSOR_EXIT_CAP_PER_USER_PER_DAY });
+    expect((await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'exit' })).kind).toBe('cap_exceeded');
+    expect((await incrementOrReject({ userId: USER, chainId: CHAIN, bucket: 'general' })).kind).toBe('cap_exceeded');
+    const old = (await real.execute(sql.raw(`SELECT count, exit_count FROM aa_sponsor_limits WHERE user_id = '${USER}' AND day = ${YESTERDAY}`))).rows[0];
+    expect(old).toEqual({ count: 2, exit_count: 0 });
+    await pg.exec(`DELETE FROM aa_sponsor_limits WHERE day = ${YESTERDAY}`);
   });
 });

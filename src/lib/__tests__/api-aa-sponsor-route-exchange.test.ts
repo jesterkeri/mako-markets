@@ -62,7 +62,8 @@ function happy(): void {
   mocks.getUserSession.mockResolvedValue({ userId: 'user-1', email: 'a@b.com', magicEoa: MAGIC_EOA, sessionId: 's-1' });
   mocks.selectFromUserSafes.mockResolvedValue([{ safeAddress: SAFE }]);
   mocks.loadInFlightForSafe.mockResolvedValue(null);
-  mocks.incrementOrReject.mockResolvedValue({ kind: 'within_cap', count: 1 });
+  // The increment's day is a past one, as if the request crossed UTC midnight: a refund must name it (Codex SPONSOR_MX R1 F1).
+  mocks.incrementOrReject.mockResolvedValue({ kind: 'within_cap', count: 1, day: '2026-12-04' });
   mocks.buildSponsoredUserOp.mockResolvedValue({
     userOp: {
       sender: SAFE, nonce: '0x0', initCode: '0x', callData: '0xdeadbeef', callGasLimit: '0x1', verificationGasLimit: '0x1',
@@ -153,13 +154,13 @@ describe('/api/aa/sponsor exchange kinds', () => {
     happy();
     mocks.buildSponsoredUserOp.mockRejectedValue(new Error('user-op: safeAddress mismatch'));
     await POST(mkReq(body));
-    expect(mocks.decrementForRefund).toHaveBeenCalledWith({ userId: 'user-1', chainId: 10143, bucket });
+    expect(mocks.decrementForRefund).toHaveBeenCalledWith({ userId: 'user-1', chainId: 10143, bucket, day: '2026-12-04' });
   });
 
   it('losing the pending-row race refunds the bucket the kind counted in', async () => {
     happy();
     mocks.insertPending.mockResolvedValue({ kind: 'conflict' });
     await POST(mkReq(one('mx_withdraw', enc('withdraw', [1n]))));
-    expect(mocks.decrementForRefund).toHaveBeenCalledWith({ userId: 'user-1', chainId: 10143, bucket: 'exit' });
+    expect(mocks.decrementForRefund).toHaveBeenCalledWith({ userId: 'user-1', chainId: 10143, bucket: 'exit', day: '2026-12-04' });
   });
 });

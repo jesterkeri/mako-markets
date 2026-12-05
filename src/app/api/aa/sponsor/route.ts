@@ -1206,7 +1206,7 @@ export async function POST(req: Request) {
     }
   } catch (e) {
     if (e instanceof SigningWindowExhaustedError) {
-      await decrementForRefund({ userId: session.userId, chainId, bucket });
+      await decrementForRefund({ userId: session.userId, chainId, bucket, day: limit.day });
       console.error('[aa.sponsor.creator_fee_signing_window_exhausted]', { stage: e.message });
       return Response.json({ error: 'VALIDATE_FAILED', reason: 'signing_window_exhausted' }, { status: 502 });
     }
@@ -1214,7 +1214,7 @@ export async function POST(req: Request) {
     // Pimlico-side failures preserve the count (the user's attempt counted
     // against the local cap; Pimlico enforces dollar caps independently).
     if (isPathXMismatch(e)) {
-      await decrementForRefund({ userId: session.userId, chainId, bucket });
+      await decrementForRefund({ userId: session.userId, chainId, bucket, day: limit.day });
     }
     const summary = summarizeAaErrorWithCause(e);
     console.error('[aa.sponsor.build_failed]', summary);
@@ -1247,7 +1247,7 @@ export async function POST(req: Request) {
   if (inserted.kind === 'conflict') {
     // Lost the partial-index race. Refund this caller's increment; the
     // Pimlico spend on `built` is unrecoverable but logged.
-    await decrementForRefund({ userId: session.userId, chainId, bucket });
+    await decrementForRefund({ userId: session.userId, chainId, bucket, day: limit.day });
     console.warn('[aa.sponsor.race_lost]', {
       userId: session.userId,
       chainId,
@@ -1283,7 +1283,7 @@ export async function POST(req: Request) {
     if (retired === 'already_claimed') {
       return Response.json({ error: 'IN_FLIGHT', message: 'the claim is already being sent' }, { status: 409 });
     }
-    await decrementForRefund({ userId: session.userId, chainId, bucket });
+    await decrementForRefund({ userId: session.userId, chainId, bucket, day: limit.day });
     return Response.json({ error: 'VALIDATE_FAILED', reason: 'signing_window_exhausted' }, { status: 502 });
   }
 
