@@ -8,7 +8,8 @@
 // (injected code read and signer, so tests need no network); `useWalletOrderSigner` wires it to wagmi.
 
 import { useCallback } from 'react';
-import { useAccount, usePublicClient, useSignTypedData } from 'wagmi';
+import { useAccount, useConfig, usePublicClient, useSignTypedData } from 'wagmi';
+import { getAccount } from 'wagmi/actions';
 import type { Address, Hex } from 'viem';
 
 import { assertExchangeRelease } from './exchange-release-record';
@@ -24,10 +25,17 @@ import {
   type OrderFields,
 } from './exchange-order';
 
-export type WalletSigningRefusal = 'not_connected' | 'maker_not_wallet' | 'unsupported_wallet' | 'code_read_failed' | 'bad_signature';
+export type WalletSigningRefusal =
+  | 'not_connected'
+  | 'maker_not_wallet'
+  | 'unsupported_wallet'
+  | 'code_read_failed'
+  | 'bad_signature'
+  | 'connection_changed';
 
 export class WalletOrderRefused extends Error {
-  /// `unsupported_wallet` is copy C7; `code_read_failed` is the retry state.
+  /// `unsupported_wallet` is copy C7; `code_read_failed` is the retry state; `connection_changed` means the wallet was
+  /// disconnected or switched account or chain while the order was being signed, so nothing was handed back.
   readonly code: WalletSigningRefusal;
   constructor(code: WalletSigningRefusal, message: string) {
     super(message);
@@ -62,6 +70,10 @@ export async function signOrderForWallet(args: {
   /// '0x' (or undefined) means no code. A throw means the read failed.
   readCode: (address: Address) => Promise<string | null | undefined>;
   signTypedData: (request: TypedDataRequest) => Promise<Hex>;
+  /// The connection as it is NOW (not as it was when the call began): read after every await, so a disconnect or an
+  /// account or chain switch during the code read or the wallet prompt never hands back a signature for the old one
+  /// (Codex ORDER_SIGNING R1 F2).
+  current: () => { account: Address | undefined; chainId: number | undefined };
 }): Promise<Hex> {
   // One copy of the fields, taken before any await: what is validated is what is hashed and signed.
   args = { ...args, order: { ...args.order } };
@@ -74,13 +86,25 @@ export async function signOrderForWallet(args: {
     throw new WalletOrderRefused('maker_not_wallet', "This order isn't for the connected wallet, so it was not signed.");
   }
 
+  const account = args.account;
+  const chainId = args.chainId;
+  const changed = () => {
+    const now = args.current();
+    return !now.account || !sameAddress(now.account, account) || now.chainId !== chainId;
+  };
+  const refuseIfChanged = () => {
+    if (changed()) throw new WalletOrderRefused('connection_changed', 'Your wallet changed while signing, so the order was not placed.');
+  };
+
   let code: string;
   try {
-    const read = await args.readCode(args.account);
+    const read = await args.readCode(account);
     code = read === undefined ? '0x' : (read as string);
   } catch {
+    refuseIfChanged();
     throw new WalletOrderRefused('code_read_failed', "Couldn't check your wallet. Please try again.");
   }
+  refuseIfChanged();
   if (typeof code !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(code)) {
     throw new WalletOrderRefused('code_read_failed', "Couldn't check your wallet. Please try again.");
   }
@@ -89,16 +113,25 @@ export async function signOrderForWallet(args: {
   }
 
   const domain = { chainId: release.chainId, exchange: release.address };
-  const signature = await args.signTypedData({
-    domain: exchangeDomain(domain),
-    types: ORDER_TYPES,
-    primaryType: 'Order',
-    message: orderMessage(args.order),
-  });
+  let signature: Hex;
+  try {
+    signature = await args.signTypedData({
+      domain: exchangeDomain(domain),
+      types: ORDER_TYPES,
+      primaryType: 'Order',
+      message: orderMessage(args.order),
+    });
+  } catch (e) {
+    // A wallet that errors because the user switched or disconnected meanwhile reports the switch, not its own text.
+    refuseIfChanged();
+    throw e;
+  }
+  refuseIfChanged();
   // A 7702 wallet whose typed-data signature is not plain ECDSA (step 1) would be refused by the contract: refuse it
   // here, with the contract's own rules, before the order is sent anywhere.
   const who = await recoverStrict(orderHash(args.order, domain), signature);
-  if (!who || !sameAddress(who, args.account)) {
+  refuseIfChanged();
+  if (!who || !sameAddress(who, account)) {
     throw new WalletOrderRefused('bad_signature', "This wallet's signature can't be used on order books.");
   }
   // The wallet prompt can stay open for minutes: an order that expired meanwhile is never handed back (adversary on
@@ -111,6 +144,7 @@ export function useWalletOrderSigner() {
   const { address, chainId } = useAccount();
   const client = usePublicClient({ chainId });
   const { signTypedDataAsync } = useSignTypedData();
+  const config = useConfig();
   return useCallback(
     (order: OrderFields, exchange: Address) =>
       signOrderForWallet({
@@ -123,7 +157,12 @@ export function useWalletOrderSigner() {
           return client.getCode({ address: a });
         },
         signTypedData: (req) => signTypedDataAsync({ account: address, ...req }),
+        // wagmi's store, read live: the values above are this render's and go stale while the call awaits.
+        current: () => {
+          const now = getAccount(config);
+          return { account: now.address, chainId: now.chainId };
+        },
       }),
-    [address, chainId, client, signTypedDataAsync],
+    [address, chainId, client, signTypedDataAsync, config],
   );
 }

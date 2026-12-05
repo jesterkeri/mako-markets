@@ -49,6 +49,7 @@ describe('the expiry window holds at the moment of signing, not only when the ca
         signedAt = Math.floor(Date.now() / 1000);
         return acct.signTypedData(req as never);
       },
+      current: () => ({ account: acct.address, chainId: 10143 }),
     });
     await expect(attempt).rejects.toThrow(/expir/i);
     // The wallet is asked while the order is live (signedAt is the clock this test moved inside the prompt); what the
