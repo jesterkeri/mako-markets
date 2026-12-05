@@ -5,6 +5,7 @@
 //  - Reminders need notifications, which are not built yet: "Remind me" shows as coming soon.
 
 import type { MascotMotion, MascotPose } from '@/components/Mascot';
+import { ROUNDS_PAUSED, ROUNDS_PAUSED_BODY, ROUNDS_PAUSED_TITLE } from '@/lib/rounds-status';
 
 export type ListKind = 'rounds' | 'pools' | 'me';
 
@@ -42,8 +43,9 @@ const EMPTY: Record<ListKind, ListStateCopy> = {
     body: 'Pools open when a creator makes one.',
     pose: '16-search-magnifying-glass',
     motion: 'pan',
-    primary: { label: 'Go to Rounds', href: '/rounds' },
-    secondary: { label: 'Create pool market', href: '/pools/new' },
+    // While Rounds is paused nothing points people at it (owner 2026-12-04).
+    primary: ROUNDS_PAUSED ? { label: 'Create pool market', href: '/pools/new' } : { label: 'Go to Rounds', href: '/rounds' },
+    secondary: ROUNDS_PAUSED ? { label: 'Go home', href: '/' } : { label: 'Create pool market', href: '/pools/new' },
   },
   me: {
     title: 'No bets yet',
@@ -51,20 +53,24 @@ const EMPTY: Record<ListKind, ListStateCopy> = {
     pose: '12-faucet',
     motion: 'bob',
     primary: { label: 'Get test USDC', href: CIRCLE_FAUCET_URL, external: true },
-    secondary: { label: 'Go to Rounds', href: '/rounds' },
+    secondary: ROUNDS_PAUSED ? { label: 'Browse pools', href: '/pools' } : { label: 'Go to Rounds', href: '/rounds' },
   },
 };
 
 /// Rounds before the Rounds contract is live: nothing can be scheduled yet, so the empty copy above (which says a
 /// creator can schedule one) would promise something the product cannot do today.
-const ROUNDS_NOT_OPEN: ListStateCopy = {
-  title: 'Rounds open soon',
-  body: 'Rounds are not live on Mako Market yet. Pools are open now.',
-  pose: 'mako-sleeping',
-  motion: 'breathe',
-  primary: { label: 'Browse pools', href: '/pools' },
-  secondary: { label: 'Remind me', comingSoon: true },
-};
+/// Paused (src/lib/rounds-status.ts): every page that shows this panel says so, and the lone button goes to Me, where
+/// anything owed is claimed (adversary on 72c049e: /rounds/[id] still said "Rounds open soon").
+const ROUNDS_NOT_OPEN: ListStateCopy = ROUNDS_PAUSED
+  ? { title: ROUNDS_PAUSED_TITLE, body: ROUNDS_PAUSED_BODY, pose: 'mako-sleeping', motion: 'breathe', primary: { label: 'Go to Me', href: '/me' }, secondary: { label: 'Browse pools', href: '/pools' } }
+  : {
+      title: 'Rounds open soon',
+      body: 'Rounds are not live on Mako Market yet. Pools are open now.',
+      pose: 'mako-sleeping',
+      motion: 'breathe',
+      primary: { label: 'Browse pools', href: '/pools' },
+      secondary: { label: 'Remind me', comingSoon: true },
+    };
 
 const ERROR_BODY: Record<ListKind, [string, string]> = {
   rounds: ['Can’t load rounds right now', 'Mako Market couldn’t reach Monad. Your bets are safe on-chain and nothing was lost.'],

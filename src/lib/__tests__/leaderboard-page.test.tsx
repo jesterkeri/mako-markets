@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as React from 'react';
 
 import type { BoardWire, BoardWireRow } from '@/lib/leaderboard/board-view';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 
 vi.mock('next/link', () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a>,
@@ -125,9 +126,13 @@ describe('Leaderboard page', () => {
     expect(screen.getByText('Updates about every 15 minutes.')).toBeTruthy();
   });
 
-  it('shows Rounds as coming soon and not pickable', async () => {
+  it('shows Rounds as coming soon and not pickable; while Rounds is paused there is no Rounds tab at all', async () => {
     mount();
     await screen.findAllByText('kemi');
+    if (ROUNDS_PAUSED) {
+      expect(screen.queryAllByRole('button', { name: /^Rounds/ })).toHaveLength(0);
+      return;
+    }
     const rounds = screen.getAllByRole('button', { name: 'Rounds · coming soon' });
     expect(rounds).toHaveLength(2);
     for (const b of rounds) expect((b as HTMLButtonElement).disabled).toBe(true);

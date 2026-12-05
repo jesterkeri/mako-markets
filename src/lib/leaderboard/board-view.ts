@@ -6,6 +6,7 @@
 // except a bar's height fraction, which is bounded to 0..1.
 
 import { formatAddress } from '@/lib/user-display';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Wire (mirrors the GET /api/leaderboard response; the route imports server-only code, so it cannot be imported)
@@ -81,7 +82,8 @@ export const DEFAULT_PERIOD: BoardPeriod = 'week';
 export const SCOPES: readonly { key: BoardScope; label: string; comingSoon?: true }[] = [
   { key: 'all', label: 'All markets' },
   { key: 'competition', label: 'Competition' },
-  { key: 'rounds', label: 'Rounds', comingSoon: true },
+  // No "Rounds · coming soon" tab while Rounds is paused (owner 2026-12-04).
+  ...(ROUNDS_PAUSED ? [] : [{ key: 'rounds' as const, label: 'Rounds', comingSoon: true as const }]),
   { key: 'pools', label: 'Pools' },
 ];
 

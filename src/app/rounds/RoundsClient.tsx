@@ -3,7 +3,9 @@
 import Link from 'next/link';
 
 import { ListStateDesktop, ListStateMobile } from '@/components/ListState';
+import { RoundsPausedNotice } from '@/components/rounds/RoundsPausedNotice';
 import { usdc2 } from '@/lib/pool-list';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 import { closeTimeOf, commentary, entryCloseOf, mmss, phaseAt, RoundOutcome, V1_ASSET, type Round, type RoundPhase } from '@/lib/rounds-model';
 import { useLiveNowSec } from '@/lib/use-live-clock';
 import { useIsCreator, useRounds } from '@/lib/use-rounds';
@@ -20,7 +22,12 @@ export function RoundsClient({ allResults = false }: { allResults?: boolean }) {
   const { user } = useUser();
   const isCreator = useIsCreator(user ? accountAddress(user) : null);
 
+  // Paused: nobody can schedule, so no "Schedule a round" button.
+  const canSchedule = isCreator === true && !ROUNDS_PAUSED;
+
   const body = (narrow: boolean) => {
+    // Paused: the notice above says it, so no "not open" or "nothing scheduled" panel on top of it.
+    if (ROUNDS_PAUSED && (state.kind === 'off' || (state.kind === 'ready' && state.rounds.length === 0))) return null;
     if (state.kind === 'off') return narrow ? <ListStateMobile kind="rounds" state="not_open" /> : <ListStateDesktop kind="rounds" state="not_open" />;
     if (state.kind === 'loading' || now === null) return narrow ? <ListStateMobile kind="rounds" state="loading" /> : <ListStateDesktop kind="rounds" state="loading" />;
     if (state.kind === 'error') return narrow ? <ListStateMobile kind="rounds" state="error" onRetry={state.retry} /> : <ListStateDesktop kind="rounds" state="error" onRetry={state.retry} />;
@@ -31,12 +38,14 @@ export function RoundsClient({ allResults = false }: { allResults?: boolean }) {
   return (
     <>
       <div className="mk-desk mk-desk-frame">
-        <Header narrow={false} isCreator={isCreator === true} />
+        <Header narrow={false} isCreator={canSchedule} />
+        {ROUNDS_PAUSED && <RoundsPausedNotice />}
         {body(false)}
       </div>
       <div className="mk-mob mk-m">
         <div style={{ padding: '0 20px' }}>
-          <Header narrow isCreator={isCreator === true} />
+          <Header narrow isCreator={canSchedule} />
+          {ROUNDS_PAUSED && <RoundsPausedNotice />}
           {body(true)}
         </div>
       </div>
@@ -50,7 +59,10 @@ function Header({ narrow, isCreator }: { narrow: boolean; isCreator: boolean }) 
       <div>
         <h1 style={{ margin: 0, ...display, fontSize: narrow ? 40 : 56, lineHeight: 1, letterSpacing: '-0.04em' }}>Rounds</h1>
         <div style={{ fontSize: narrow ? 14 : 16, color: 'var(--dim)', marginTop: 8, maxWidth: 560 }}>
-          {V1_ASSET.name} up or down in 15 minutes. Predict before a round starts; winners split the pot, settled on chain by Chainlink prices.
+          {/* While paused the header describes the game without inviting anyone to play (owner 2026-12-04). */}
+          {ROUNDS_PAUSED
+            ? `${V1_ASSET.name} up or down in 15 minutes.`
+            : `${V1_ASSET.name} up or down in 15 minutes. Predict before a round starts; winners split the pot, settled on chain by Chainlink prices.`}
         </div>
       </div>
       {isCreator && (
@@ -84,7 +96,7 @@ export function RoundSections({ rounds, now, narrow, allResults = false }: { rou
   const open = withPhase.filter((x) => x.phase === 'open');
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: narrow ? 22 : 28, paddingBottom: 32 }}>
-      {open.length === 0 && <NextUp />}
+      {open.length === 0 && !ROUNDS_PAUSED && <NextUp />}
       {SECTIONS.map((s) => {
         const list = withPhase
           .filter((x) => s.phases.includes(x.phase))
