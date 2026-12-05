@@ -64,7 +64,9 @@ export const LEGAL_DOCS: Readonly<Record<LegalTab, LegalDoc>> = {
         p: 'A prediction market. You bet test USDC on YES or NO in a pool: a question about a football match, a basketball game, a price, or a house question that Mako Market sets. ' +
           (ROUNDS_PAUSED
             ? 'Rounds is paused: no new rounds open, and rounds already open still settle and pay out.'
-            : 'Rounds are coming and are not live yet.'),
+            : // Owner 2026-12-05: on resume the terms describe Rounds as live; the pre-pause sentence ('Rounds are coming
+              // and are not live yet.') predated Rounds going live on 2026-10-12.
+              'You can also call BTC UP or DOWN in a 15-minute round, settled on Chainlink prices.'),
       },
       {
         h: 'Your account',
