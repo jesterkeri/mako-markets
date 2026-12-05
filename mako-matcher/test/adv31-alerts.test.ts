@@ -22,7 +22,8 @@ describe('adversary R31: every order-dropping row of the 6.2 revert table that s
         if (row.name === 'Overfill') r.w.orders.set(M, { filled: BigInt(P.makers[0].order.size), cancelled: false });
         await drive(mk(sql), DIRECT());
         // spec change (adversary R44): a simulated PartyRefused drop stands on the second sighting
-        if (row.name === 'PartyRefused') await drive(mk(sql), DIRECT());
+        // spec change (adversary on 943ef9d): a simulated Overfill drop stands on the second sighting too
+        if (row.name === 'PartyRefused' || row.name === 'Overfill') await drive(mk(sql), DIRECT());
         expect(r.outcomes.at(-1)!.body.dropped).toHaveLength(1); // the order is dropped, as the table says
         expect(r.alerts).not.toEqual([]); // and the table says "and alerts"
       });

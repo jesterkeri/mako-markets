@@ -603,12 +603,15 @@ export class Settler {
       stopped ||
       (p.tradingClose !== undefined && lateS >= BigInt(p.tradingClose)) ||
       allRecs(p).some((x) => BigInt(x.order.expiration) <= lateS);
-    // A pending call is replaced at most once per STRAND_WAIT_MS, so a call the node keeps costs no broadcast every
-    // tick. A call the node does not know keeps its own every-tick re-broadcast.
+    // A replacement the node accepted is broadcast again at most once per STRAND_WAIT_MS, whether or not the node still
+    // shows the original (adversary on 943ef9d: once the node takes the replacement it drops the original, and every
+    // tick re-sent the replacement and raised broadcast_unconfirmed on "already imported"). The time is stamped only
+    // after a broadcast that did not throw, so a failed one is tried again next tick. A call the node does not know and
+    // that is not doomed keeps its own every-tick re-broadcast.
     const tryKey = `replace_tried:${row.hash}`;
     const tried = this.meta(tryKey);
-    const bounded = known && doomed && tried !== null && d.now() - Number(tried) < STRAND_WAIT_MS;
-    if (!known || (doomed && !bounded)) {
+    const bounded = doomed && tried !== null && d.now() - Number(tried) < STRAND_WAIT_MS;
+    if (!bounded && (!known || doomed)) {
       try {
         let raw = row.raw;
         if (doomed) {
@@ -625,11 +628,11 @@ export class Settler {
             `INSERT OR IGNORE INTO send_log (hash, sender, nonce, gas_limit, max_fee, reserved, charge, utc_day, market_id, status, at) VALUES (?, ?, ?, '21000', ?, '0', NULL, ?, ?, 'replacement', ?)`,
             keccak256(raw), row.sender, row.nonce, fee.toString(), row.utc_day, row.market_id, d.now(),
           );
-          if (known) this.setMeta(tryKey, String(d.now()));
           this.alertOnce('rebroadcast_replaced', `the logged call ${row.hash} would now revert; a zero-value transfer takes its nonce and its orders go back`);
         }
         this.spent++;
         await d.broadcast(raw);
+        if (doomed) this.setMeta(tryKey, String(d.now()));
       } catch {
         this.alertOnce('broadcast_unconfirmed', 'the logged transaction could not be re-broadcast; trying again next tick');
       }
@@ -784,6 +787,10 @@ export class Settler {
         // remainder is valid when it is zero-free and not 1 to 9 shares (plan 2: no fill leaves 1 to 9 shares); the market
         // moves its book to the chain's fill (`reconcile`) and keeps the order, or drops it when the book was not behind.
         // Cancelled, filled or an invalid remainder: dropped as the table says. An unreadable chain keeps the order.
+        // A simulated Overfill stands only on its second sighting, like every drop for state a lagging node can show
+        // wrongly (R44, R46): the market deletes the order on the chain read below when its book is not behind it, so one
+        // stale answer must not decide that (adversary on 943ef9d, suspicion). A sent revert is a mined fact.
+        if (!confirmed(hash)) return done();
         const rec = hash ? this.owner(p, hash) : undefined;
         if (!hash || !rec) {
           drop(hash, 'overfill');

@@ -14,13 +14,36 @@ const M = P.makers[0].hash;
 const SIZE = BigInt(P.makers[0].order.size);
 
 const overfill = { revert: { name: 'Overfill', args: [M] } };
+// A simulated Overfill stands on its second sighting (adversary on 943ef9d): the match is proposed twice.
+const twice = async (s: Parameters<typeof drive>[0]) => {
+  await drive(s, DIRECT(), 1);
+  await drive(s, DIRECT(), 1);
+};
 
 describe('Overfill: the settler reads the order on chain before it drops it', () => {
+  it('first simulated sighting: the match goes back, nothing dropped or reconciled, the chain is not read', async () => {
+    await withSettler(async (sql, r, mk) => {
+      r.w.sim = () => overfill;
+      r.w.orders.set(M, { filled: SIZE, cancelled: false });
+      let reads = 0;
+      r.w.fail = (_m, name) => {
+        if (name === 'aggregate3') reads++;
+        return null;
+      };
+      await drive(mk(sql), DIRECT(), 1);
+      const o = r.outcomes.at(-1)!.body;
+      expect(o.dropped ?? []).toEqual([]);
+      expect(o.reconcile).toBeUndefined();
+      expect(o.release).toContain(M);
+      expect(reads, 'no order read on the first sighting').toBe(0);
+    });
+  });
+
   it('book behind the chain, a valid remainder: reported for reconciliation, not dropped', async () => {
     await withSettler(async (sql, r, mk) => {
       r.w.sim = () => overfill;
       r.w.orders.set(M, { filled: 30_000_000n, cancelled: false });
-      await drive(mk(sql), DIRECT(), 1);
+      await twice(mk(sql));
       const o = r.outcomes.at(-1)!.body;
       expect(o.dropped ?? []).toEqual([]);
       expect(o.reconcile).toEqual([{ hash: M, filled: '30000000' }]);
@@ -32,7 +55,7 @@ describe('Overfill: the settler reads the order on chain before it drops it', ()
     await withSettler(async (sql, r, mk) => {
       r.w.sim = () => overfill;
       r.w.orders.set(M, { filled: SIZE, cancelled: false });
-      await drive(mk(sql), DIRECT(), 1);
+      await twice(mk(sql));
       const o = r.outcomes.at(-1)!.body;
       expect(o.dropped).toEqual([{ hash: M, reason: 'overfill' }]);
       expect(o.reconcile).toBeUndefined();
@@ -43,7 +66,7 @@ describe('Overfill: the settler reads the order on chain before it drops it', ()
     await withSettler(async (sql, r, mk) => {
       r.w.sim = () => overfill;
       r.w.orders.set(M, { filled: 0n, cancelled: true });
-      await drive(mk(sql), DIRECT(), 1);
+      await twice(mk(sql));
       expect(r.outcomes.at(-1)!.body.dropped).toEqual([{ hash: M, reason: 'overfill' }]);
     });
   });
@@ -52,13 +75,13 @@ describe('Overfill: the settler reads the order on chain before it drops it', ()
     await withSettler(async (sql, r, mk) => {
       r.w.sim = () => overfill;
       r.w.orders.set(M, { filled: SIZE - 5_000_000n, cancelled: false });
-      await drive(mk(sql), DIRECT(), 1);
+      await twice(mk(sql));
       expect(r.outcomes.at(-1)!.body.dropped).toEqual([{ hash: M, reason: 'overfill' }]);
     });
     await withSettler(async (sql, r, mk) => {
       r.w.sim = () => overfill;
       r.w.orders.set(M, { filled: SIZE - 10_000_000n, cancelled: false });
-      await drive(mk(sql), DIRECT(), 1);
+      await twice(mk(sql));
       const o = r.outcomes.at(-1)!.body;
       expect(o.dropped ?? []).toEqual([]);
       expect(o.reconcile).toEqual([{ hash: M, filled: (SIZE - 10_000_000n).toString() }]);
@@ -69,7 +92,7 @@ describe('Overfill: the settler reads the order on chain before it drops it', ()
     await withSettler(async (sql, r, mk) => {
       r.w.sim = () => overfill;
       r.w.fail = (_m, name) => (name === 'aggregate3' ? 'down' : null);
-      await drive(mk(sql), DIRECT(), 1);
+      await twice(mk(sql));
       const o = r.outcomes.at(-1)?.body;
       expect(o?.dropped ?? []).toEqual([]);
       expect(o?.reconcile).toBeUndefined();
