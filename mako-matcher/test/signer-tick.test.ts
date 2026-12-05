@@ -121,7 +121,7 @@ describe('an OrderSignerSet log makes the account\'s resting orders be checked a
     expect(viewsRun(h)).toBeGreaterThan(0);
   });
 
-  it('an owner swap emits no log, so the tick does not see it (a simulation reverting BadSignature drops it instead)', async () => {
+  it('an owner swap emits no log: one tick after it the order is still booked (the sweep\'s first sighting keeps it; dropped only on a second look)', async () => {
     const a = await regAccount(h, 1);
     h.w.safeOwner.set(a.order.maker, STRANGER);
     h.w.block = 5010n;

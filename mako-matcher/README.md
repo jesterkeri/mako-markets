@@ -41,8 +41,9 @@ address and the operator key unset (as committed) the settler sends nothing.
   never showed is still caught, without re-reading five accounts every tick. Those go to a second queue (meta
   `signer_sweep`) that gets the slots the first leaves and always at least one a tick, so a logged change never waits behind the sweep
   and a flood of logged changes never starves it; an account
-  with a first sighting is looked at again on the very next tick (front of the first queue), an errored one goes to the
-  back. Counted against no one. The settler takes a registered party's
+  with a first sighting is looked at again on the very next tick (front of the first queue), but at most once in a row
+  (one fronted last tick that shows another first sighting goes to the back, so accounts flipping their key cannot hold
+  the front), an errored one goes to the back. Counted against no one. The settler takes a registered party's
   `isOwner` frame as its check frame (allowlist check and out-of-gas blame, plan 6.2).
 - **Book and matching** (`src/book.ts`, `src/match.ts`): one SQLite row per order and signature; price-time
   priority; self-trade skipping; direct, mint and merge proposals with the per-kind fill rule. It never proposes a

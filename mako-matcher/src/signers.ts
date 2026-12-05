@@ -17,6 +17,8 @@ import { planSignature, type WalletMemo } from './intake';
 /// background re-checks and gets only the slots the first leaves.
 const KEY = 'signer_pending';
 const SWEEP_KEY = 'signer_sweep';
+/// The accounts put at the front last tick for their second look (adversary advsig6 on fbb8524).
+const FRONTED_KEY = 'signer_fronted';
 const ADDR = /^0x[0-9a-f]{40}$/;
 
 const readQueue = (sql: SqlStorage, key = KEY): Hex[] => (getMeta(sql, key) ?? '').split(',').filter((a): a is Hex => ADDR.test(a));
@@ -111,7 +113,10 @@ function confirmedFailure(sql: SqlStorage, hash: Hex, seq: number, now: number):
 /// with one slot kept for the sweep queue whenever it has work.
 /// Orders that fail twice go through cancelOrder (an order in flight is flagged and goes at release). An account with a
 /// first sighting goes to the front of the first queue, so its second look is the next tick, long before the marker
-/// ages out; one whose check errored goes to the back of the first queue, behind the others.
+/// ages out, but at most once in a row: one fronted last tick that shows another first sighting goes to the back
+/// (adversary advsig6 on fbb8524: five Safes flipping their registration between two keys every tick showed a fresh
+/// first sighting each tick, held every front slot, and a logged revoke behind them was never looked at). One whose
+/// check errored goes to the back of the first queue, behind the others.
 export async function recheckSigners(sql: SqlStorage, chain: ChainCtx & { verify(): Promise<void> }, alert: Alert, now: number): Promise<void> {
   sql.exec(`DELETE FROM meta WHERE k LIKE 'signer_fail:%' AND CAST(v AS INTEGER) <= ?`, now - SIM_CONFIRM_MS);
   sql.exec(`DELETE FROM meta WHERE k LIKE 'signer_checked:%' AND CAST(v AS INTEGER) <= ?`, now - SIGNER_SWEEP_RECHECK_MS);
@@ -124,6 +129,7 @@ export async function recheckSigners(sql: SqlStorage, chain: ChainCtx & { verify
   const fromFirst = queue.slice(0, SIGNER_ACCOUNTS_PER_TICK - (waiting.length > 0 ? 1 : 0));
   const fromSweep = waiting.slice(0, SIGNER_ACCOUNTS_PER_TICK - fromFirst.length);
   const confirm: Hex[] = []; // a first sighting: looked at again on the very next tick, before its marker can age out
+  const frontedLast = new Set(readQueue(sql, FRONTED_KEY));
   const retry: Hex[] = []; // a check that errored: back of the first queue, behind the others
   for (const account of [...fromFirst, ...fromSweep]) {
     const orders = allOrders(sql).filter((o) => o.maker === account);
@@ -152,7 +158,7 @@ export async function recheckSigners(sql: SqlStorage, chain: ChainCtx & { verify
           delMeta(sql, `signer_fail:${o.hash}`);
         } else firstSight = true;
       }
-      if (firstSight) confirm.push(account);
+      if (firstSight) (frontedLast.has(account) ? retry : confirm).push(account);
       else if (errored) retry.push(account);
       // One alert per episode, like every per-tick fault (adversary R35; on 5bae408 a re-check outage pushed the
       // market_stopped row out of the 200-row table).
@@ -164,5 +170,6 @@ export async function recheckSigners(sql: SqlStorage, chain: ChainCtx & { verify
   }
   const next = [...new Set([...confirm, ...queue.slice(fromFirst.length), ...retry])];
   writeQueue(sql, next);
+  writeQueue(sql, confirm, FRONTED_KEY);
   writeQueue(sql, sweep.filter((a) => !fromSweep.includes(a) && !next.includes(a)), SWEEP_KEY);
 }
