@@ -11,7 +11,7 @@
 // Signing (unchanged from the Magic signer): EIP-191 `personal_sign` over the 32-byte SafeOp hash, then
 // `buildSafeOpEnvelope` prepends validAfter || validUntil and bumps v by 4, the Safe `eth_sign` envelope.
 
-import { hashMessage, recoverAddress, type Address, type Hex } from "viem";
+import { hashMessage, isAddress, recoverAddress, type Address, type Hex } from "viem";
 
 import { buildSafeOpEnvelope, normalizeEcdsaV } from "./aa-signature";
 import { assertExchangeRelease } from "./exchange-release-record";
@@ -228,6 +228,7 @@ export async function signSafeOpHash(args: {
 /// An order signing request refused before or after the wallet was asked. `code` is stable for tests and copy.
 export type OrderSigningRefusal =
   | "maker_not_safe"
+  | "safe_invalid"
   | "safe_unsupported"
   | "safe_unchecked"
   | "registration_mismatch"
@@ -309,6 +310,14 @@ export async function signOrderForSafe(args: {
     chainId: args.chainId,
     exchange: args.exchange,
   });
+  // isAddress also refuses a bad EIP-55 checksum spelling, which hashing the Safe message would throw on after the
+  // wallet wait (adversary on 3fc130c; the same rule as `maker` in validateOrderFields).
+  if (typeof args.safe !== "string" || !isAddress(args.safe)) {
+    throw new OrderSigningRefused(
+      "safe_invalid",
+      "Your account's wallet address couldn't be read, so the order was not signed.",
+    );
+  }
   if (!sameAddress(args.order.maker, args.safe)) {
     throw new OrderSigningRefused(
       "maker_not_safe",
