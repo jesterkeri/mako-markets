@@ -3,6 +3,8 @@
 // offer a reminder (owner 2026-12-04). Settings > Notifications still lists a "Round starting" row ("A round you
 // follow or entered opens soon · coming soon") with a switch labelled "Round starting, coming soon".
 import { afterEach, describe, expect, it, vi } from 'vitest';
+// Pinned paused, so flipping the switch to resume Rounds leaves this file green (adversary on 293ce45, spec 4: one switch).
+vi.mock('@/lib/rounds-status', async (orig) => ({ ...(await orig<typeof import('@/lib/rounds-status')>()), ROUNDS_PAUSED: true }));
 import { cleanup, render } from '@testing-library/react';
 import * as React from 'react';
 

@@ -3,6 +3,8 @@
 // something people can play. The sign-in dialog's brand panel picks its line by ROUNDS_ADDRESS (configured in
 // production), so it must not say rounds are part of the product while paused.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+// Pinned paused, so flipping the switch to resume Rounds leaves this file green (adversary on 293ce45, spec 4: one switch).
+vi.mock('@/lib/rounds-status', async (orig) => ({ ...(await orig<typeof import('@/lib/rounds-status')>()), ROUNDS_PAUSED: true }));
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as React from 'react';

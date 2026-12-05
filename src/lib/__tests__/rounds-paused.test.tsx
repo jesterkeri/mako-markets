@@ -2,6 +2,8 @@
 // Rounds is paused (src/lib/rounds-status.ts): the notice shows, the schedule form is gone, the tour says so.
 
 import { describe, expect, it, vi } from 'vitest';
+// Pinned paused, so flipping the switch to resume Rounds leaves this file green (adversary on 293ce45, spec 4: one switch).
+vi.mock('@/lib/rounds-status', async (orig) => ({ ...(await orig<typeof import('@/lib/rounds-status')>()), ROUNDS_PAUSED: true }));
 import { render, screen } from '@testing-library/react';
 
 vi.mock('next/link', () => ({ default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> }));

@@ -2,6 +2,8 @@
 // Adversary on 67dd5bb (Rounds paused, owner 2026-12-04). While paused no page may invite people to play Rounds or
 // say Rounds are "coming soon". Each case is its own test so they fail apart.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+// Pinned paused, so flipping the switch to resume Rounds leaves this file green (adversary on 293ce45, spec 4: one switch).
+vi.mock('@/lib/rounds-status', async (orig) => ({ ...(await orig<typeof import('@/lib/rounds-status')>()), ROUNDS_PAUSED: true }));
 import { cleanup, render } from '@testing-library/react';
 import * as React from 'react';
 

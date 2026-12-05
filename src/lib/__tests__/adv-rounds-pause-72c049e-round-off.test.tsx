@@ -4,6 +4,8 @@
 // configured (use-rounds state 'off') shows the shared not_open panel, whose copy is "Rounds open soon" with a
 // "Remind me" button. The pause overrides that copy only on Home, so this page still promises Rounds.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+// Pinned paused, so flipping the switch to resume Rounds leaves this file green (adversary on 293ce45, spec 4: one switch).
+vi.mock('@/lib/rounds-status', async (orig) => ({ ...(await orig<typeof import('@/lib/rounds-status')>()), ROUNDS_PAUSED: true }));
 import { cleanup, render } from '@testing-library/react';
 import * as React from 'react';
 

@@ -2,6 +2,8 @@
 // Adversary on 58d6a9a. /stats has a "Rounds" section ("15-minute BTC/USD": Rounds played, Entries, Staked on rounds)
 // on desktop and mobile. While paused, a page that shows Rounds content carries the pause notice (spec, owner 2026-12-04).
 import { afterEach, describe, expect, it, vi } from 'vitest';
+// Pinned paused, so flipping the switch to resume Rounds leaves this file green (adversary on 293ce45, spec 4: one switch).
+vi.mock('@/lib/rounds-status', async (orig) => ({ ...(await orig<typeof import('@/lib/rounds-status')>()), ROUNDS_PAUSED: true }));
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as React from 'react';

@@ -1,7 +1,9 @@
 // Terms, privacy and risk (23a): every string the page can show is held to the shipped-copy rules, and the numbers
 // in the text are tied to the constants the app enforces.
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+// Pinned paused, so flipping the switch to resume Rounds leaves this file green (adversary on 293ce45, spec 4: one switch).
+vi.mock('@/lib/rounds-status', async (orig) => ({ ...(await orig<typeof import('@/lib/rounds-status')>()), ROUNDS_PAUSED: true }));
 
 import { MIN_CREATOR_SEED_USDC_BASE, SPONSOR_CAP_PER_USER_PER_DAY } from '../aa-constants';
 import { computeMinLiquidityRatioBps } from '../bet';

@@ -3,6 +3,8 @@
 // or a notification, carries that notice." /rounds/[id]/chart is a Rounds page (title "BTC up or down?", back link
 // "ROUND #7", a link from the round page) and renders no pause notice.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+// Pinned paused, so flipping the switch to resume Rounds leaves this file green (adversary on 293ce45, spec 4: one switch).
+vi.mock('@/lib/rounds-status', async (orig) => ({ ...(await orig<typeof import('@/lib/rounds-status')>()), ROUNDS_PAUSED: true }));
 import { cleanup, render } from '@testing-library/react';
 import * as React from 'react';
 

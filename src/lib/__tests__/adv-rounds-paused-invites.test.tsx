@@ -2,6 +2,8 @@
 // Rounds is paused (src/lib/rounds-status.ts, owner 2026-12-04): no page, empty state or button may still send people
 // to Rounds as somewhere to play, or say Rounds are coming "soon". Each case is its own test so they fail apart.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+// Pinned paused, so flipping the switch to resume Rounds leaves this file green (adversary on 293ce45, spec 4: one switch).
+vi.mock('@/lib/rounds-status', async (orig) => ({ ...(await orig<typeof import('@/lib/rounds-status')>()), ROUNDS_PAUSED: true }));
 import { cleanup, render } from '@testing-library/react';
 import * as React from 'react';
 
