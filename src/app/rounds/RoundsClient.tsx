@@ -75,7 +75,8 @@ function Header({ narrow, isCreator }: { narrow: boolean; isCreator: boolean }) 
 }
 
 const SECTIONS: { title: string; phases: RoundPhase[] }[] = [
-  { title: 'Open for predictions', phases: ['open'] },
+  // Paused: rounds booked before the pause can still be entered, but the page invites no one (Codex ROUNDS_PAUSE R2 F1).
+  { title: ROUNDS_PAUSED ? 'Booked before the pause' : 'Open for predictions', phases: ['open'] },
   { title: 'Live now', phases: ['starting', 'live'] },
   { title: 'Waiting for the result', phases: ['settling'] },
   { title: 'Results', phases: ['settled', 'refunded'] },

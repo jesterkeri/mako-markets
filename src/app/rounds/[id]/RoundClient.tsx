@@ -7,8 +7,10 @@ import { useState } from 'react';
 import { MarketChart } from '@/components/MarketChart';
 import { claimTile, ConfirmSheet, type ConfirmSpec } from '@/components/ConfirmSheet';
 import { ListStateDesktop } from '@/components/ListState';
+import { RoundsPausedNotice } from '@/components/rounds/RoundsPausedNotice';
 import { SignInLink } from '@/components/signin/SignInLink';
 import { useUsdcBalance } from '@/lib/hooks';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 import { parseAmount } from '@/lib/pool-bet-rules';
 import { usdc2, usdcExact } from '@/lib/pool-list';
 import {
@@ -147,10 +149,14 @@ export function RoundClient({ id, initialSide }: { id: bigint; initialSide: Roun
   const spec = tx.tx ? tx.spec : null;
   return (
     <>
+      {/* A round reached by a saved link or a notification says Rounds is paused too; a round already booked stays
+          enterable and every claim and refund stays (owner 2026-12-04; Codex ROUNDS_PAUSE R2 F1). */}
       <div className="mk-desk mk-desk-frame">
+        {ROUNDS_PAUSED && <RoundsPausedNotice />}
         <RoundView {...view} narrow={false} />
       </div>
       <div className="mk-mob mk-m">
+        {ROUNDS_PAUSED && <RoundsPausedNotice />}
         <RoundView {...view} narrow />
       </div>
       {spec && user && <ConfirmSheet spec={spec} phase={tx.phase} wallet={walletOf(user)} onConfirm={tx.confirm} onCancel={tx.close} onRetry={tx.retry} onClose={tx.close} />}

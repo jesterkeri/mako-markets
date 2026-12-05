@@ -19,6 +19,7 @@ vi.mock('next/link', () => ({
 
 import { meRoundPositions, meRoundTotals, type RoundStakeRead } from '@/lib/me-rounds';
 import { RefundReason, RoundOutcome, RoundStatus, settledPayout, type Round } from '@/lib/rounds-model';
+import { ROUNDS_PAUSED } from '@/lib/rounds-status';
 import { ALL_RESULTS_HREF, RESULTS_SHOWN, RoundSections } from '@/app/rounds/RoundsClient';
 
 const USDC = 1_000_000n;
@@ -101,7 +102,8 @@ for (const narrow of [false, true]) {
 
     it('leaves the rounds above Results as they were', () => {
       const { container } = render(<RoundSections rounds={ROUNDS} now={NOW} narrow={narrow} />);
-      expect(roundLinks(section(container, 'Open for predictions'))).toEqual(['/rounds/8']);
+      // the open section's title while paused (Codex ROUNDS_PAUSE R2 F1); what it lists is unchanged
+      expect(roundLinks(section(container, ROUNDS_PAUSED ? 'Booked before the pause' : 'Open for predictions'))).toEqual(['/rounds/8']);
       expect(roundLinks(section(container, 'Waiting for the result'))).toEqual(['/rounds/7']);
     });
 

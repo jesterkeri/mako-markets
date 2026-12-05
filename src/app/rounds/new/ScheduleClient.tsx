@@ -45,7 +45,7 @@ export function ScheduleClient() {
       <Link href="/rounds" style={{ ...mono, fontSize: 12, color: 'var(--dim)', textDecoration: 'none' }}>
         ← ROUNDS
       </Link>
-      <h1 style={{ margin: '12px 0 8px', ...display, fontSize: 44, lineHeight: 1, letterSpacing: '-0.035em' }}>Schedule a round</h1>
+      <h1 style={{ margin: '12px 0 8px', ...display, fontSize: 44, lineHeight: 1, letterSpacing: '-0.035em' }}>{ROUNDS_PAUSED ? 'Rounds' : 'Schedule a round'}</h1>
       {child}
     </div>
   );
