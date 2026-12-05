@@ -15,7 +15,7 @@ import 'server-only';
 //   mx_mint              mintSets(marketId, n)  n > 0 and a whole lot
 //   mx_merge             mergeSets(marketId, n) n > 0 and a whole lot
 //   mx_redeem            redeem(marketId)
-//   mx_set_order_signer  setOrderSigner(<the session's recorded embedded EOA>)
+//   mx_set_order_signer  setOrderSigner(<the session's recorded embedded EOA>), or setOrderSigner(address(0)) to revoke
 // The contract enforces everything stateful (balances, market state, pause); these checks only refuse to sponsor
 // calls that are malformed or certain to revert. While the release record is empty (today) or names another chain,
 // every kind is refused with mx_unavailable / mx_bad_target and nothing is sponsored or sent.
@@ -24,7 +24,7 @@ import 'server-only';
 // below are pinned in the tests, so a drift in either copy fails.
 // ----------------------------------------------------------------------------
 
-import { decodeFunctionData, encodeFunctionData, type Address, type Hex } from 'viem';
+import { decodeFunctionData, encodeFunctionData, zeroAddress, type Address, type Hex } from 'viem';
 
 import { NotAllowedError } from '@/lib/aa-call-allowlist';
 import { MONAD_TESTNET_ID } from '@/lib/chain';
@@ -155,6 +155,9 @@ function assertSetSigner(call: MxCall, ctx: MxContext): void {
   const d = decodeMx(call, ctx);
   expectFn(d, 'setOrderSigner');
   const signer = d.args[0] as Address;
+  // Revoking (the zero address) only removes signing power from the Safe's own registration, so it is sponsored as
+  // plan section 4.5 says (Codex SPONSOR_MX R1). Any other key but the session's own is refused.
+  if (same(signer, zeroAddress)) return;
   if (!ctx.embeddedEoa || !same(signer, ctx.embeddedEoa)) throw new NotAllowedError('mx_bad_signer');
 }
 

@@ -4,7 +4,7 @@
 // The server re-validates everything. The exchange address is checked against the exchange release record before any
 // request is made; an empty record or another chain answers at once, with no network call. No UI uses these yet.
 
-import { encodeFunctionData, type Address, type Hex } from 'viem';
+import { encodeFunctionData, zeroAddress, type Address, type Hex } from 'viem';
 
 import { runSponsoredRequest, type RunOutcome, type SponsoredStage, type SponsorRequestBody } from './aa-client';
 import { assertExchangeRelease, ExchangeReleaseError } from './exchange-release-record';
@@ -96,3 +96,5 @@ export const runExchangeMerge = (args: Common & { marketId: bigint; n: bigint })
 export const runExchangeRedeem = (args: Common & { marketId: bigint }) => single(args, 'mx_redeem', 'redeem', [args.marketId]);
 /// Register the account's embedded wallet as its order signer (plan section 4.5): always the session's own EOA.
 export const runExchangeSetOrderSigner = (args: Common) => single(args, 'mx_set_order_signer', 'setOrderSigner', [args.magicEoa]);
+/// End the registration (plan section 4.5): every order the old key signed for this account stops being valid at once.
+export const runExchangeRevokeOrderSigner = (args: Common) => single(args, 'mx_set_order_signer', 'setOrderSigner', [zeroAddress]);

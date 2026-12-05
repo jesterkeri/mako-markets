@@ -140,7 +140,6 @@ const cases: Case[] = [
     bad: [
       ['a signer that is not the session EOA', enc('setOrderSigner', [OTHER]), 'mx_bad_signer'],
       ['the Safe itself as signer', enc('setOrderSigner', [SAFE]), 'mx_bad_signer'],
-      ['revoking (zero address)', enc('setOrderSigner', ['0x0000000000000000000000000000000000000000']), 'mx_bad_signer'],
       ['another function', enc('incrementNonce', []), 'mx_bad_args'],
     ],
   },
@@ -167,6 +166,20 @@ describe.each(cases)('$kind', ({ run, ok, bad }) => {
   it('is refused when the record names only another chain', () => {
     setExchangeReleasesForTest([record(1, EXCHANGE)]);
     expect(reasonOf(() => run(call(ok)))).toBe('mx_bad_target');
+  });
+});
+
+describe('mx_set_order_signer may revoke (plan 4.5; Codex SPONSOR_MX R1, which reversed the earlier refusal)', () => {
+  const ZERO = '0x0000000000000000000000000000000000000000' as Address;
+  it('accepts setOrderSigner(address(0)) at sponsor time, with or without a recorded EOA', () => {
+    expect(reasonOf(() => assertMxSetOrderSignerCall({ ...ctx, call: call(enc('setOrderSigner', [ZERO])) }))).toBeNull();
+    expect(reasonOf(() => assertMxSetOrderSignerCall({ ...ctx, embeddedEoa: null, call: call(enc('setOrderSigner', [ZERO])) }))).toBeNull();
+  });
+  it('still refuses an unrelated non-zero key, the Safe, a value or another exchange', () => {
+    expect(reasonOf(() => assertMxSetOrderSignerCall({ ...ctx, call: call(enc('setOrderSigner', [OTHER])) }))).toBe('mx_bad_signer');
+    expect(reasonOf(() => assertMxSetOrderSignerCall({ ...ctx, call: call(enc('setOrderSigner', [SAFE])) }))).toBe('mx_bad_signer');
+    expect(reasonOf(() => assertMxSetOrderSignerCall({ ...ctx, call: call(enc('setOrderSigner', [ZERO]), EXCHANGE, 1n) }))).toBe('bad_value');
+    expect(reasonOf(() => assertMxSetOrderSignerCall({ ...ctx, call: call(enc('setOrderSigner', [ZERO]), OTHER_EXCHANGE) }))).toBe('mx_bad_target');
   });
 });
 
@@ -241,6 +254,12 @@ describe('send-time re-check (assertSponsoredCallData)', () => {
     expect(await send(single(enc('cancelOrders', [[order(OTHER)]])))).toBe('mx_not_maker');
     expect(await send(single(enc('setOrderSigner', [OTHER])))).toBe('mx_bad_signer');
     expect(await send(single(enc('setOrderSigner', [EOA])), { embeddedEoa: null })).toBe('mx_bad_signer');
+  });
+  it('accepts the revoke at send time and agrees with sponsor time (Codex SPONSOR_MX R1)', async () => {
+    const zero = enc('setOrderSigner', ['0x0000000000000000000000000000000000000000']);
+    expect(await send(single(zero))).toBeNull();
+    expect(await send(single(zero), { embeddedEoa: null })).toBeNull();
+    expect(await send(single(zero, EXCHANGE, 1n))).toBe('bad_value');
   });
   it('refuses a non-zero value and a wrong chain', async () => {
     expect(await send(single(enc('incrementNonce', []), EXCHANGE, 1n))).toBe('bad_value');

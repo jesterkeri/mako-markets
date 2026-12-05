@@ -16,6 +16,7 @@ import {
   runExchangeMint,
   runExchangeRedeem,
   runExchangeSetOrderSigner,
+  runExchangeRevokeOrderSigner,
   runExchangeWithdraw,
 } from '../exchange-client';
 import { setExchangeReleasesForTest } from '../exchange-release-record';
@@ -75,6 +76,15 @@ describe('exchange client', () => {
     await runExchangeSetOrderSigner(base);
     expect(body().call!.data).toBe(
       (await import('viem')).encodeFunctionData({ abi: exchangeSponsoredAbi, functionName: 'setOrderSigner', args: [EOA] }),
+    );
+  });
+
+  it('the revoke call is setOrderSigner(address(0)) under the same kind', async () => {
+    setExchangeReleasesForTest([record]);
+    await runExchangeRevokeOrderSigner(base);
+    expect(body().kind).toBe('mx_set_order_signer');
+    expect(body().call!.data).toBe(
+      (await import('viem')).encodeFunctionData({ abi: exchangeSponsoredAbi, functionName: 'setOrderSigner', args: ['0x0000000000000000000000000000000000000000'] }),
     );
   });
 
